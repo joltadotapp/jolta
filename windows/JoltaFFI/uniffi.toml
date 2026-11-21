@@ -1,0 +1,9 @@
+[bindings.csharp]
+namespace = "JoltaFFI"
+access_modifier = "public"
+
+# CoreEvent has both a `Notice` variant and a `HoldsChanged.notice` field.
+# In C# record inheritance, a positional parameter in `HoldsChanged` named
+# `Notice` collides with the sibling nested type `CoreEvent.Notice` (CS8866).
+[bindings.csharp.rename]
+"jolta_ffi" = { "CoreEvent.Notice" = "NoticeEvent" }
