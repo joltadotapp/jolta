@@ -731,7 +731,7 @@ mod tests {
         );
         jolta.store.write(|tx| Ok(tx.execute("DELETE FROM message", [])?)).unwrap();
         assert!(rows(&jolta).is_empty(), "rows go with their message");
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -758,7 +758,7 @@ mod tests {
         assert_eq!(crate::engine::scan_invitations(&jolta).unwrap(), 0, "the queue is empty");
         assert_eq!(rows(&jolta).len(), 2);
         let _ = (request, reply);
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -778,7 +778,7 @@ mod tests {
         assert_eq!(jolta.store.read(|c| stored_event(c, "someone-else", None, None, chrono_tz::Europe::Brussels)).unwrap(), None);
         jolta.store.write(|tx| crate::store::set_calendar_shown(tx, calendar, false)).unwrap();
         assert_eq!(jolta.store.read(|c| stored_event(c, &event.uid, None, None, chrono_tz::Europe::Brussels)).unwrap(), None, "hidden calendars don't count");
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -801,7 +801,7 @@ mod tests {
         let later = Moment::Time(crate::calendar::Local { wall: local.wall + chrono::Duration::hours(1), ..local });
         assert_eq!(found(&later), None);
         assert_eq!(jolta.store.read(|c| stored_event(c, &moved.uid, None, None, chrono_tz::Europe::Brussels)).unwrap(), None, "no master stored");
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn now() -> DateTime<Utc> {
@@ -859,7 +859,7 @@ mod tests {
         let later = Utc.with_ymd_and_hms(2026, 11, 12, 16, 0, 0).unwrap();
         assert_eq!(shown(&jolta, request, later), Some(InvitationState::Plain), "16:45 Brussels has passed, unanswered");
         assert!(open(&jolta, later).is_empty());
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -872,7 +872,7 @@ mod tests {
         assert!(open(&jolta, now()).is_empty());
         jolta.store.write(|tx| Ok(tx.execute("UPDATE invitation SET sequence = 2 WHERE message_id = ?1", [request])?)).unwrap();
         assert_eq!(shown(&jolta, request, now()), Some(InvitationState::Unanswered), "sent again after the cancellation");
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -885,7 +885,7 @@ mod tests {
         let plain = import(&jolta, b"Subject: plain\r\n\r\nNo calendar.\r\n");
         assert_eq!(shown(&jolta, plain, now()), None);
         assert!(open(&jolta, now()).is_empty());
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -900,7 +900,7 @@ mod tests {
         let endless = String::from_utf8_lossy(mail!("series.eml")).replace(";UNTIL=20261217T225959Z", "").replace("standup-series@", "endless@");
         let endless = crate::calendar::invitation::find(endless.as_bytes(), &[]).remove(0);
         assert_eq!(endless.ends(chrono_tz::Europe::Brussels), Some(DateTime::<Utc>::MAX_UTC));
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The answer the card of this message shows at `now`, as the list would.
@@ -956,7 +956,7 @@ mod tests {
             assert_eq!(card_says(&jolta, series, mail!("series.eml"), now), expected, "the card: {why}");
             assert_eq!(shown(&jolta, series, now), Some(expected), "the list: {why}");
         }
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The calendar answered one occurrence of a series the mail sent whole:
@@ -1024,7 +1024,7 @@ mod tests {
         assert_ne!(other, calendar);
         assert_eq!(card_says(&jolta, series, mail!("series.eml"), after_thursday), InvitationState::Unanswered, "the card: another account's copy");
         assert_eq!(shown(&jolta, series, after_thursday), Some(InvitationState::Unanswered), "the list: another account's copy");
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// `raw` with each line `edit` returns a new one for changed. A fixture
@@ -1282,7 +1282,7 @@ mod tests {
                         }
                     }
                 }
-                std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+                let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
             }
         }
         assert_eq!(seen.len(), 6, "Not answered, Accepted, Maybe, Declined, Cancelled and the mark alone all turn up: {seen:?}");
@@ -1382,7 +1382,7 @@ mod tests {
                 let case = format!("{what} cancelled on {source:?} calendar {remote_id} with {access:?}");
                 assert_eq!(card_says(&jolta, message, raw, now()), InvitationState::Unanswered, "the card: {case}");
                 assert_eq!(shown(&jolta, message, now()), Some(InvitationState::Unanswered), "the list: {case}");
-                std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+                let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
             }
         }
     }
@@ -1412,7 +1412,7 @@ mod tests {
             assert_eq!(card_says(&jolta, m, r, now()), expected, "the card of {which}");
             assert_eq!(shown(&jolta, m, now()), Some(expected), "the list of {which}");
         }
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1425,7 +1425,7 @@ mod tests {
         import(&jolta, mail!("series.eml"));
         assert_eq!(next(now()), Utc.with_ymd_and_hms(2026, 11, 5, 9, 15, 0).single(), "Thursday's standup ends at 10:15 Brussels");
         assert_eq!(next(Utc.with_ymd_and_hms(2026, 12, 18, 0, 0, 0).unwrap()), None, "everything has passed");
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A request from Ann for `uid`, from `start` to `end` in UTC, as
@@ -1451,7 +1451,7 @@ mod tests {
         import(&jolta, b"From: me@example.com\r\nTo: ann@example.com\r\nSubject: Re: Sync\r\nMessage-ID: <r1@example.com>\r\nIn-Reply-To: <q1@example.com>\r\n\r\nSure.\r\n");
         assert_eq!(count(&jolta, "is:invite"), 1);
         assert_eq!(count(&jolta, "-is:invite"), 0, "the reply is in a conversation that is:invite finds");
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1462,7 +1462,7 @@ mod tests {
         assert_eq!(shown(&jolta, update, Utc::now()), Some(InvitationState::Plain), "the update moved it into the past");
         assert_eq!(count(&jolta, "is:invite"), 0);
         assert_eq!(count(&jolta, "-is:invite"), 1);
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1477,7 +1477,7 @@ mod tests {
             })
             .unwrap();
         assert!(!plans.iter().any(|d| d.starts_with("SCAN") && !d.starts_with("SCAN json_each")), "only the page's ids are read through: {plans:#?}");
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1499,7 +1499,7 @@ mod tests {
             })
             .unwrap();
         assert!(!plans.iter().any(|d| d == "SCAN m" || d == "SCAN message" || d.starts_with("SCAN m ") || d.starts_with("SCAN message ")), "{plans:#?}");
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1526,6 +1526,6 @@ mod tests {
         assert!(written("bart@example.com"), "replied to");
         assert!(!written("an@example.com") && !written("example.com"), "only whole addresses");
         assert!(!written("news@example.com") && !written(""));
-        std::fs::remove_dir_all(&jolta.data_dir).unwrap();
+        let dir = jolta.data_dir.clone(); drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 }

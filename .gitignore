@@ -8,6 +8,11 @@ __pycache__/
 /apple/JoltaFFI/JoltaFFI.xcframework/
 /apple/JoltaFFI/Sources/JoltaFFI/jolta_ffi.swift
 /apple/Helpers/
+/windows/JoltaFFI/Generated/
+/windows/JoltaFFI/native/
+/windows/Helpers/
+windows/**/bin/
+windows/**/obj/
 
 # Xcode per-user state
 xcuserdata/

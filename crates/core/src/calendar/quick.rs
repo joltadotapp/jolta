@@ -2121,6 +2121,7 @@ mod tests {
         let parsed = parse("Read chapter 12", ref_a(), &prefs());
         let d = s.read(|c| draft(c, &people, &parsed, now, Brussels)).unwrap();
         assert_eq!(d.span, draft::timed_span(now.timestamp() + 1800, now.timestamp() + 3600, Zone::Tz(Brussels), Brussels), "the next half hour");
+        drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -182,7 +182,7 @@ mod tests {
 
         let alone = meeting(&j, calendar, "alone", "ORGANIZER:mailto:me@example.com\r\nATTENDEE:mailto:me@example.com\r\n");
         assert!(j.store.read(|c| prefill(c, alone, None, None, Brussels)).unwrap_err().to_string().contains("Nobody else"));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A guest of a meeting whose guest list is hidden writes to its
@@ -206,7 +206,7 @@ mod tests {
             .unwrap();
         assert_eq!(to(&j.store.read(|c| prefill(c, theirs, None, None, Brussels)).unwrap()), ["ann@example.com"]);
         assert_eq!(to(&j.store.read(|c| prefill(c, mine, None, None, Brussels)).unwrap()), ["bo@example.com", "cy@example.com"]);
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A calendar shared with the account marks its owner as the copy's
@@ -233,7 +233,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(to(&j.store.read(|c| prefill(c, id, None, None, Brussels)).unwrap()), ["bo@example.com"], "the owner, never the account");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The meeting's join link goes in the first lines; the palette's
@@ -252,6 +252,6 @@ mod tests {
         assert_eq!(next(at(11)), Some((call, "Planning".into())), "the event without guests before it doesn't count");
         assert_eq!(next(at(15)), Some((call, "Planning".into())), "running now");
         assert_eq!(next(at(17)), None, "over");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 }

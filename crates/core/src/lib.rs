@@ -111,13 +111,23 @@ pub fn greeting() -> String {
     format!("Jolta core {} is running", version())
 }
 
-/// Where Jolta keeps its data when nothing else is configured. The CLI and the
-/// sandboxed app share this folder; the app reaches it through a sandbox
-/// exception because macOS keeps unsandboxed tools out of the app group
-/// container.
+/// Where Jolta keeps its data when nothing else is configured. On macOS the
+/// CLI and the sandboxed app share `~/Library/Application Support/Jolta`; on
+/// Windows it is `%LOCALAPPDATA%\Jolta`.
 pub fn default_data_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Application Support/Jolta")
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local).join("Jolta");
+        }
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+        home.join("AppData").join("Local").join("Jolta")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        home.join("Library/Application Support/Jolta")
+    }
 }
 
 /// The open data directory: the SQLite store plus the blob files.

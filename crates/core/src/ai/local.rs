@@ -252,12 +252,13 @@ impl Local {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     /// A helper that answers each request with its own last line, after a
     /// pause when the request says "slow".
+    #[cfg(unix)]
     const FAKE: &str = r#"import json, sys, time
 for line in sys.stdin:
     r = json.loads(line)
@@ -274,6 +275,7 @@ for line in sys.stdin:
     /// Mail text in a request can hold Gemma's turn markers; the helper reads
     /// them as plain text, so a sender can't end the user turn and write the
     /// model's.
+    #[cfg(unix)]
     #[tokio::test]
     async fn mail_text_never_counts_as_control_tokens() {
         let dir = std::env::temp_dir().join(format!("jolta-echo-helper-{}", std::process::id()));
@@ -298,12 +300,14 @@ for line in sys.stdin:
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     fn ask(user: &str) -> Request {
         Request { system: String::new(), user: user.into(), max_tokens: 10, temperature: 0.0, grammar: None }
     }
 
     /// Sol found it in review: after quick create's 5-second limit dropped a
     /// request, the next one got its answer.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_dropped_request_never_answers_the_next() {
         let dir = std::env::temp_dir().join(format!("jolta-fake-helper-{}", std::process::id()));

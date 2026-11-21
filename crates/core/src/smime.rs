@@ -6,15 +6,23 @@
 //! Encrypted mail is recognised but not decrypted.
 
 use std::borrow::Cow;
+#[cfg(target_os = "macos")]
 use std::ptr;
 
+#[cfg(target_os = "macos")]
 use core_foundation::base::TCFType;
+#[cfg(target_os = "macos")]
 use core_foundation::date::CFDate;
 use mail_parser::{MessageParser, MessagePart};
+#[cfg(target_os = "macos")]
 use security_framework::certificate::SecCertificate;
+#[cfg(target_os = "macos")]
 use security_framework::cms::CMSDecoder;
+#[cfg(target_os = "macos")]
 use security_framework::policy::SecPolicy;
+#[cfg(target_os = "macos")]
 use security_framework::trust::SecTrust;
+#[cfg(target_os = "macos")]
 use security_framework_sys::cms::{CMSDecoderCopySignerCert, CMSDecoderCopySignerStatus, CMSSignerStatus};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +52,7 @@ pub enum Verdict {
 }
 
 /// How a message is wrapped, read from its top-level Content-Type.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum Wrapping {
     /// `multipart/signed`: the signed entity in clear, the signature beside it.
     Clear { content: Vec<u8>, signature: Vec<u8> },
@@ -152,10 +161,13 @@ fn crlf(bytes: &[u8]) -> Vec<u8> {
 pub fn readable(raw: &[u8]) -> Cow<'_, [u8]> {
     let inner = match wrapping(raw) {
         Some(Wrapping::Clear { content, .. }) => content,
+        #[cfg(target_os = "macos")]
         Some(Wrapping::Opaque(der)) => match decode(&der, None).and_then(|d| d.get_content().ok()) {
             Some(content) if !content.is_empty() => content,
             _ => return Cow::Borrowed(raw),
         },
+        #[cfg(not(target_os = "macos"))]
+        Some(Wrapping::Opaque(_)) => return Cow::Borrowed(raw),
         Some(Wrapping::Encrypted) | None => return Cow::Borrowed(raw),
     };
     let mut out = outer_headers(raw);
@@ -186,6 +198,7 @@ fn outer_headers(raw: &[u8]) -> Vec<u8> {
 
 /// Whether `raw` is signed or encrypted, and what its signature is worth for
 /// a message from `from_addr`.
+#[cfg(target_os = "macos")]
 pub fn inspect(raw: &[u8], from_addr: &str) -> Protection {
     let decoder = match wrapping(raw) {
         None => return Protection::None,
@@ -205,6 +218,22 @@ pub fn inspect(raw: &[u8], from_addr: &str) -> Protection {
     }
 }
 
+/// Whether `raw` is signed or encrypted. Platform CMS verification is macOS-only
+/// for now; on other platforms signed mail is recognised and reported as unverified.
+#[cfg(not(target_os = "macos"))]
+pub fn inspect(raw: &[u8], _from_addr: &str) -> Protection {
+    match wrapping(raw) {
+        None => Protection::None,
+        Some(Wrapping::Encrypted) => Protection::Encrypted,
+        Some(Wrapping::Clear { .. } | Wrapping::Opaque(_)) => Protection::Signed(Signature {
+            signer_email: None,
+            signer_name: None,
+            verdict: Verdict::Untrusted { reason: "S/MIME verification is not available on this platform yet".into() },
+        }),
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn decode(der: &[u8], detached: Option<&[u8]>) -> Option<CMSDecoder> {
     let decoder = CMSDecoder::create().ok()?;
     decoder.update_message(der).ok()?;
@@ -216,6 +245,7 @@ fn decode(der: &[u8], detached: Option<&[u8]>) -> Option<CMSDecoder> {
 }
 
 /// The first signer's signature. `None` when the message has no signer.
+#[cfg(target_os = "macos")]
 fn signature(decoder: &CMSDecoder, from_addr: &str) -> Option<Signature> {
     if decoder.get_num_signers().ok()? == 0 {
         return None;
@@ -241,6 +271,7 @@ fn signature(decoder: &CMSDecoder, from_addr: &str) -> Option<Signature> {
 
 /// The verdict on an intact signature. Untrusted wins over another sender:
 /// an address in a certificate nobody vouches for says nothing.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn verdict(trust: Result<(), String>, cert_addresses: &[String], from_addr: &str) -> Verdict {
     if let Err(reason) = trust {
         return Verdict::Untrusted { reason };
@@ -255,6 +286,7 @@ fn verdict(trust: Result<(), String>, cert_addresses: &[String], from_addr: &str
 /// Trust as of the signing time when the signature states a past one, so a
 /// certificate that expired after the mail was signed still counts. No
 /// network: revocation comes from what macOS has cached.
+#[cfg(target_os = "macos")]
 fn evaluate(decoder: &CMSDecoder, trust: &mut SecTrust) -> Result<(), String> {
     if let Ok(signed) = decoder.get_signer_signing_time(0)
         && signed <= CFDate::now().abs_time()
@@ -265,6 +297,7 @@ fn evaluate(decoder: &CMSDecoder, trust: &mut SecTrust) -> Result<(), String> {
     trust.evaluate_with_error().map_err(|e| e.description().to_string().trim_end_matches('.').to_string())
 }
 
+#[cfg(target_os = "macos")]
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     static kSecPolicyAppleSMIME: core_foundation::string::CFStringRef;
@@ -274,12 +307,14 @@ unsafe extern "C" {
     ) -> security_framework_sys::base::SecPolicyRef;
 }
 
+#[cfg(target_os = "macos")]
 fn smime_policy() -> SecPolicy {
     unsafe { SecPolicy::wrap_under_create_rule(SecPolicyCreateWithProperties(kSecPolicyAppleSMIME.cast(), ptr::null())) }
 }
 
 /// Signer 0's status without a trust evaluation (the crate's wrapper always
 /// evaluates, with network access); `evaluate` does that offline instead.
+#[cfg(target_os = "macos")]
 fn signer_status(decoder: &CMSDecoder) -> (CMSSignerStatus, Option<SecTrust>) {
     let policy = smime_policy();
     let mut status = CMSSignerStatus::kCMSSignerUnsigned;
@@ -300,6 +335,7 @@ fn signer_status(decoder: &CMSDecoder) -> (CMSSignerStatus, Option<SecTrust>) {
     if rc != 0 { (CMSSignerStatus::kCMSSignerUnsigned, trust) } else { (status, trust) }
 }
 
+#[cfg(target_os = "macos")]
 fn signer_cert(decoder: &CMSDecoder) -> Option<SecCertificate> {
     let mut cert = ptr::null_mut();
     let rc = unsafe { CMSDecoderCopySignerCert(decoder.as_concrete_TypeRef(), 0, &mut cert) };
@@ -349,7 +385,9 @@ mod tests {
     use crate::render::attachments;
 
     const CLEAR: &[u8] = include_bytes!("../../../tests/fixtures/smime/clear-signed.eml");
+    #[cfg(target_os = "macos")]
     const ALTERED: &[u8] = include_bytes!("../../../tests/fixtures/smime/clear-signed-altered.eml");
+    #[cfg(target_os = "macos")]
     const OTHER_FROM: &[u8] = include_bytes!("../../../tests/fixtures/smime/clear-signed-other-from.eml");
     const OPAQUE: &[u8] = include_bytes!("../../../tests/fixtures/smime/opaque-signed.eml");
     const ENCRYPTED: &[u8] = include_bytes!("../../../tests/fixtures/smime/encrypted.eml");
@@ -363,6 +401,7 @@ mod tests {
         String::from_utf8_lossy(raw).replace(" smime-type=signed-data;", "").replace(" smime-type=enveloped-data;", "").into_bytes()
     }
 
+    #[cfg(target_os = "macos")]
     fn untrusted(p: Protection) -> Signature {
         match p {
             Protection::Signed(s @ Signature { verdict: Verdict::Untrusted { .. }, .. }) => s,
@@ -370,6 +409,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn clear_signed_shows_the_signed_entity_and_its_signer() {
         let s = untrusted(inspect(CLEAR, "signer@example.com"));
@@ -381,6 +421,18 @@ mod tests {
         assert!(body.text.contains("quarterly numbers"), "{}", body.text);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn clear_signed_is_readable_and_marked_unverified_off_macos() {
+        assert!(matches!(inspect(CLEAR, "signer@example.com"), Protection::Signed(Signature { verdict: Verdict::Untrusted { .. }, .. })));
+        assert!(matches!(inspect(OPAQUE, "signer@example.com"), Protection::Signed(Signature { verdict: Verdict::Untrusted { .. }, .. })));
+        assert_eq!(names(CLEAR), ["notes.txt"], "the signature is not an attachment");
+        let (envelope, body) = crate::mime::parse_full(CLEAR, String::new());
+        assert_eq!(envelope.subject, "Clear-signed numbers");
+        assert!(body.text.contains("quarterly numbers"), "{}", body.text);
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn one_changed_byte_breaks_the_signature() {
         assert_eq!(
@@ -393,6 +445,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn an_untrusted_certificate_for_another_address_stays_untrusted() {
         untrusted(inspect(OTHER_FROM, "other@example.com"));
@@ -410,6 +463,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn opaque_signed_mail_shows_its_inner_body() {
         for raw in [OPAQUE.to_vec(), without_smime_type(OPAQUE)] {
@@ -440,12 +494,14 @@ mod tests {
     }
 
     /// The body of a message's last base64 part: its signature.
+    #[cfg(target_os = "macos")]
     fn signature_body(raw: &str) -> &str {
         let part = raw.rsplit_once("Content-Transfer-Encoding: base64").unwrap().1;
         let body = part.split_once("\n\n").unwrap().1;
         body.split("\n------").next().unwrap()
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_signature_carrying_its_own_content_does_not_vouch_for_the_text_beside_it() {
         let (clear, opaque) = (String::from_utf8_lossy(CLEAR), String::from_utf8_lossy(OPAQUE));
@@ -458,6 +514,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn untrusted_reasons_read_as_one_sentence() {
         let s = untrusted(inspect(CLEAR, "signer@example.com"));

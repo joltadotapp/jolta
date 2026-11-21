@@ -1061,7 +1061,7 @@ pub(crate) mod tests {
         assert_eq!(strip.busy.len(), 1, "lunch is outside the strip");
         assert!(strip.busy[0].conflict && strip.busy[0].title == "Standup");
         assert_eq!((strip.this.left, strip.this.width), (40.0, 15.0));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1088,7 +1088,7 @@ pub(crate) mod tests {
         assert_eq!(new_time(all_day.as_bytes()), None, "a day-long meeting gets no new time");
         let refused = from_ann("X-MICROSOFT-DISALLOW-COUNTER:TRUE\r\n");
         assert_eq!(new_time(refused.as_bytes()), Some(NewTime::Refused), "Outlook's own setting in the mail");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1108,7 +1108,7 @@ pub(crate) mod tests {
         assert_eq!(c.answer, Some(Response::Accepted));
         assert_eq!(c.availability.as_ref().unwrap().text, "Free at this time");
         assert!(notes(&c).is_empty(), "the user wrote to the organizer");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1128,7 +1128,7 @@ pub(crate) mod tests {
         assert_eq!(icloud.location.as_deref(), Some("Grote Markt"), "the name, not the address under it");
         assert_eq!(icloud.organizer.as_deref(), Some("Pat Morgan"));
         assert_eq!(icloud.guests, None, "only the organizer and the user");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1141,7 +1141,7 @@ pub(crate) mod tests {
 
         let Card::Reply(r) = cards_of(&j, mail!("reply.eml")).remove(0) else { panic!("a reply") };
         assert_eq!(r, ReplyCard { line: "Bo Nilsson accepted".into(), comment: Some("See you there".into()), about: "Design crit · Fri 13 Nov".into() });
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A one-event REQUEST mail whose VEVENT carries `lines`.
@@ -1180,7 +1180,7 @@ pub(crate) mod tests {
             panic!("a reply")
         };
         assert_eq!((reply.line.as_str(), reply.about.as_str()), ("Bo Nilsson declined", "Roadmap <review> & budget · Thu 12 Nov"));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1197,7 +1197,7 @@ pub(crate) mod tests {
         let named = "RECURRENCE-ID;TZID=Europe/Brussels:20261110T093000\r\nATTENDEE;PARTSTAT=ACCEPTED;CN=Bo Nilsson:mailto:bo@example.com\r\n";
         let Card::Reply(reply) = cards_of(&j, undated("REPLY", &uid, named).as_bytes()).remove(0) else { panic!("a reply") };
         assert_eq!(reply.about, "Team standup · Tue 10 Nov", "an occurrence the series makes, without an override");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
         let refresh = event_card(&j, undated("REFRESH", "unknown@example.com", "ATTENDEE;CN=Bo Nilsson:mailto:bo@example.com\r\n").as_bytes());
         assert_eq!((refresh.title.as_str(), refresh.when.as_deref()), ("(no title)", None));
         assert!(cards_of(&j, undated("REQUEST", "u", "SUMMARY:No time\r\n").as_bytes()).is_empty(), "a request needs a start");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1223,7 +1223,7 @@ pub(crate) mod tests {
         assert_eq!(teams.join, None);
         let real = event_card(&j, request("X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\r\n").as_bytes());
         assert_eq!(real.join.unwrap().provider, "Google Meet");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1249,7 +1249,7 @@ pub(crate) mod tests {
         assert_eq!(c.location, None, "the Zoom link is the Join button");
         assert_eq!(c.join.unwrap().provider, "Zoom");
         assert_eq!(cards_of(&j, mail!("series.eml")).len(), 1, "a series and its changed occurrence are one card");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A REQUEST from Ann for `uid`, as a whole message with its own
@@ -1310,7 +1310,7 @@ pub(crate) mod tests {
         assert_eq!(old.label, "Invitation", "the first version, though a newer one exists");
         assert_eq!((old.answering, old.availability, old.join, old.answer), (None, None, None, None), "no answers, conflicts or link on an old version");
         assert!(old.changes.is_empty());
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1345,7 +1345,7 @@ pub(crate) mod tests {
         assert_eq!(other_zoom.join, edit("", "New Zoom link"));
         let no_link = check(6, "DTSTART:20261112T150000Z\r\nDTEND:20261112T160000Z\r\nSUMMARY:Sync\r\nLOCATION:Room A\r\n");
         assert_eq!(no_link.join, edit("Zoom", ""));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1358,7 +1358,7 @@ pub(crate) mod tests {
         assert!(c.changes.is_empty());
         assert_eq!(c.label, "Updated invitation", "a later DTSTAMP at the same SEQUENCE");
         assert_eq!(notes(&c)[0], "The organizer changed the title");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// RFC 5546 orders versions by SEQUENCE, then DTSTAMP.
@@ -1380,7 +1380,7 @@ pub(crate) mod tests {
         assert_eq!(cancelled.changes, Changes::default(), "a cancellation strikes nothing");
         assert_eq!(cancelled.title, "Sync", "Exchange's \"Canceled: \" goes: the label says it");
         assert!(!notes(&cancelled).iter().any(|n| n.contains("changed")), "{:?}", cancelled.notes);
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The calendar's copy is the version before while it hasn't taken the
@@ -1411,7 +1411,7 @@ pub(crate) mod tests {
 
         store_copy(2, V1);
         assert_eq!(notes(&stored_card(&j, id, &raw))[0], "There's a newer version of this invitation", "the copy moved back since");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Graph copies keep no SEQUENCE. Behind a newer mail, a copy at
@@ -1439,7 +1439,7 @@ pub(crate) mod tests {
         let old = stored_card(&j, m1, &first);
         assert_eq!((old.label, old.outdated), ("Invitation", true));
         assert!(old.changes.is_empty());
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// One occurrence moved for the first time: the series said where it was.
@@ -1455,7 +1455,7 @@ pub(crate) mod tests {
         let c = stored_card(&j, id, &raw);
         assert_eq!(c.changes.when, edit("Tue 17 Nov · 09:30 to 09:45", "Wed 18 Nov · 14:00 to 14:15"));
         assert_eq!(c.changes.repeat, None, "the occurrence isn't the series");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The organizer cancels a series whose next occurrence the calendar
@@ -1473,7 +1473,7 @@ pub(crate) mod tests {
         let c = stored_card(&j, id, &cancel);
         assert!(!c.outdated, "{:?}", notes(&c));
         assert_eq!(c.removing, Some(Removing { message: id, uid: "weekly".into(), occurrence: None }));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Remove from calendar shows while the account's calendar holds the
@@ -1505,7 +1505,7 @@ pub(crate) mod tests {
         master.recurrence.as_mut().unwrap().exdates.push(rid);
         hold("standup.ics", vec![master]);
         assert_eq!(stored_card(&j, id, &one).removing, None, "the series leaves that occurrence out already");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A calendar of `source` on account 1, shown.
@@ -1534,7 +1534,7 @@ pub(crate) mod tests {
         let c = stored_card(&j, id, &raw);
         assert_eq!((c.label, c.answer), ("Invitation", Some(Response::Accepted)), "the copy is this version, not an earlier one");
         assert!(c.changes.is_empty());
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// `raw` from `from`, naming `organizer` as the ORGANIZER.
@@ -1573,7 +1573,7 @@ pub(crate) mod tests {
         let v2 = import(&j, google.as_bytes());
         assert!(stored_card(&j, m1, &real).outdated, "Google sends for Ann");
         assert!(!notes(&stored_card(&j, v2, &google)).contains(&"This isn't from the meeting's organizer"));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// iCloud names Apple's relay as the ORGANIZER, with the organizer's own
@@ -1599,7 +1599,7 @@ pub(crate) mod tests {
         let posing = relayed("x1", "eve@example.net");
         let x1 = import(&j, posing.as_bytes());
         assert!(notes(&stored_card(&j, x1, &posing)).contains(&"This isn't from the meeting's organizer"));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Sync stores a message's date from the server, IMAP's INTERNALDATE or
@@ -1622,7 +1622,7 @@ pub(crate) mod tests {
         let c = stored_card(&j, m1, &real);
         assert!(c.answering.is_some() && !c.outdated, "{:?}", c.notes);
         assert!(notes(&stored_card(&j, x1, &stranger)).contains(&"This isn't from the meeting's organizer"));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1639,7 +1639,7 @@ pub(crate) mod tests {
         assert!(notes(&fake).contains(&"This isn't from the meeting's organizer"), "{:?}", fake.notes);
         let c = stored_card(&j, m1, &real);
         assert!(!c.outdated && c.answering.is_some(), "Ann's invitation still stands");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// iCloud mails its invitations from its own address, naming the
@@ -1655,7 +1655,7 @@ pub(crate) mod tests {
         let moved = sent_as(&version("i2", "trip", "REQUEST", 1, "20261104T090000Z", V1), "noreply@email.apple.com", relay);
         import(&j, moved.as_bytes());
         assert!(stored_card(&j, m1, &first).outdated);
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Deleting the organizer's copy cancels the meeting for its guests, and
@@ -1722,7 +1722,7 @@ pub(crate) mod tests {
             }
             assert_eq!(removing("ann@example.com"), own, "{source:?} calendar {remote_id} with {access:?}");
         }
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -1735,7 +1735,7 @@ pub(crate) mod tests {
         j.store.write(|tx| store::apply_item(tx, calendar, "sync.ics", None, &[copy], None, &Horizon::around(now(), Brussels))).unwrap();
         let err = crate::calendar::remove::remove(&j, id).await.unwrap_err();
         assert!(err.to_string().contains("You organize this meeting"), "{err}");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The copy's SEQUENCE says it is newer, whatever it changed.
@@ -1754,7 +1754,7 @@ pub(crate) mod tests {
         assert_eq!((c.outdated, c.answering.is_none()), (true, true), "a new title at SEQUENCE 2");
         store_copy(1, "SUMMARY:Sync", EventStatus::Cancelled);
         assert_eq!(notes(&stored_card(&j, id, &raw))[0], "The organizer has since cancelled this meeting");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1766,7 +1766,7 @@ pub(crate) mod tests {
         let c = stored_card(&j, id, &one);
         assert_eq!((c.outdated, &c.answering), (true, &None));
         assert_eq!(notes(&c)[0], "The organizer has since cancelled this meeting");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The calendar's copy of the series took the cancellation; it has no
@@ -1790,7 +1790,7 @@ pub(crate) mod tests {
         let later = import(&j, reinstated.as_bytes());
         let c = stored_card(&j, later, &reinstated);
         assert!(!c.outdated && c.answering.is_some(), "an occurrence invited after the series was cancelled stays answerable");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The only cancelled series is on a calendar shared with the user, a
@@ -1820,7 +1820,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(listed, Some(store::InvitationState::Unanswered), "the list");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1834,7 +1834,7 @@ pub(crate) mod tests {
         import(&j, version("o2", "standup", "REQUEST", 2, "20261104T090000Z", brussels).as_bytes());
         let old = stored_card(&j, m1, &first);
         assert!(old.outdated && old.answering.is_none(), "09:30 Brussels is 08:30 UTC: the later mail replaces it");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The calendar holds the series accepted and no copy of the occurrence
@@ -1855,7 +1855,7 @@ pub(crate) mod tests {
         };
         assert_eq!(event_card(&j, changed("20261105T100000", "20261105T101500").as_bytes()).answer, Some(Response::NeedsAction), "moved half an hour");
         assert_eq!(event_card(&j, changed("20261105T093000", "20261105T094500").as_bytes()).answer, Some(Response::Accepted), "where the series has it");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1871,6 +1871,6 @@ pub(crate) mod tests {
         assert_eq!((c.title.as_str(), c.location.as_deref()), ("Standup in person", Some("Room B")));
         assert_eq!(c.join, None, "the series' Zoom link isn't this occurrence's");
         assert_eq!(c.repeat.as_deref(), Some("Weekly on Tuesday and Thursday, until 17 December 2026"), "still part of the series");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 }

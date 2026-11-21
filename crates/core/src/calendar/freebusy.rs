@@ -301,7 +301,7 @@ mod tests {
             people.iter().map(|p| (p.address.as_str(), p.name.as_str())).collect::<Vec<_>>(),
             [("ann@example.com", "Ann Berg"), ("bo@example.com", "Bo"), ("cy@example.com", "Cy")]
         );
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(cc, "Ann Berg <ann@example.com>, Bo <bo@example.com>, \"Cy <Ops> Ray\" <cy@example.com>", "Bo was only on the first message");
         let sent: Vec<String> = crate::compose::parse_addresses(&cc).into_iter().map(|(_, a)| a).collect();
         assert_eq!(sent, ["ann@example.com", "bo@example.com", "cy@example.com"], "the addresses looked up are the ones the reply goes to");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -371,7 +371,7 @@ mod tests {
         j.store.write(|tx| Ok(tx.execute("UPDATE account SET calendar = 0 WHERE id = ?1", [account])?)).unwrap();
         assert!(matches!(rt.block_on(look_up(&j, account, &people, from, 1)).unwrap(), Lookup::CalendarOff { .. }));
         assert!(matches!(rt.block_on(look_up(&j, account, &[], from, 1)).unwrap(), Lookup::Found(_)), "the user's own times need no calendar sign-in");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -394,7 +394,7 @@ mod tests {
         j.store.write(|tx| Ok(tx.execute("UPDATE account SET calendar = 0 WHERE id = 1", [])?)).unwrap();
         let off = rt.block_on(room_schedules(&j, AccountId(1), &rooms, start, end)).unwrap();
         assert!(off.iter().all(|s| matches!(&s.availability, Availability::Unknown(Unknown::Failed(m)) if m.starts_with("Turn calendar on"))));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Google's free/busy answers the user's own out of office as plain
@@ -441,6 +441,6 @@ mod tests {
             ]),
             "Google's 08:00 to 13:00 is the stored out of office and talk together, so it goes; the gym is on another calendar than the account's, and 07:00 and 16:30 come from calendars Jolta doesn't show"
         );
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 }

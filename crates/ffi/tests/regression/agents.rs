@@ -2,6 +2,7 @@
 //! added in Settings, never by the name the connection gives itself.
 
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
@@ -13,9 +14,26 @@ use crate::server::wait;
 
 const ME: &str = "me@test.invalid";
 
+#[cfg(unix)]
+type IpcStream = UnixStream;
+#[cfg(windows)]
+type IpcStream = std::fs::File;
+
+fn connect_ipc(socket: &Path) -> Option<IpcStream> {
+    #[cfg(unix)]
+    {
+        UnixStream::connect(socket).ok()
+    }
+    #[cfg(windows)]
+    {
+        let name = jolta_core::mcp::pipe_name(socket);
+        std::fs::OpenOptions::new().read(true).write(true).open(&name).ok()
+    }
+}
+
 /// An MCP client speaking JSON-RPC, one message per line.
 pub struct Agent {
-    stream: BufReader<UnixStream>,
+    stream: BufReader<IpcStream>,
     next: u64,
 }
 
@@ -23,7 +41,7 @@ impl Agent {
     pub fn open(socket: &Path) -> Agent {
         let mut stream = None;
         wait(5, "the MCP server listens", || {
-            stream = UnixStream::connect(socket).ok();
+            stream = connect_ipc(socket);
             stream.is_some()
         });
         Agent { stream: BufReader::new(stream.unwrap()), next: 0 }
@@ -67,6 +85,9 @@ impl Agent {
 }
 
 pub fn mcp_socket(app: &App) -> PathBuf {
+    #[cfg(windows)]
+    let socket = PathBuf::from(format!(r"\\.\pipe\jolta-mcp-{}-{}", std::process::id(), unique()));
+    #[cfg(not(windows))]
     let socket = std::env::temp_dir().join(format!("jolta-mcp-{}-{}.sock", std::process::id(), unique()));
     app.core.start_mcp(socket.to_string_lossy().into(), 0).unwrap();
     socket

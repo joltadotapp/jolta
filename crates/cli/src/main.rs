@@ -216,6 +216,15 @@ pub(crate) async fn browser_sign_in(pending: jolta_core::oauth::Pending, port: u
     }
 }
 
+fn open_url(url: &str) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).status();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).status();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).status();
+}
+
 /// A browser sign-in that may be refused, such as a consent only an admin
 /// can give.
 pub(crate) async fn browser_consent(pending: jolta_core::oauth::Pending, port: u16, label: &str) -> Result<jolta_core::oauth::Consent> {
@@ -227,10 +236,11 @@ pub(crate) async fn browser_consent(pending: jolta_core::oauth::Pending, port: u
         println!("Waiting on port {port}. Through an SSH tunnel, the browser's redirect comes straight here.");
     }
     if std::env::var_os("JOLTA_NO_BROWSER").is_none() {
-        std::process::Command::new("open").arg(&pending.url).status().ok();
+        open_url(&pending.url);
     }
     // A terminal in line-editing mode takes at most 1024 characters per
     // line; Microsoft's redirect is longer. Read raw input instead.
+    #[cfg(unix)]
     let raw_tty = std::io::stdin().is_terminal()
         && std::process::Command::new("stty").arg("-icanon").stdin(std::process::Stdio::inherit()).status().is_ok_and(|s| s.success());
     let pasted = async {
@@ -243,6 +253,7 @@ pub(crate) async fn browser_consent(pending: jolta_core::oauth::Pending, port: u
         }
     };
     let signed = pending.finish_consent(pasted).await;
+    #[cfg(unix)]
     if raw_tty {
         std::process::Command::new("stty").arg("icanon").stdin(std::process::Stdio::inherit()).status().ok();
     }

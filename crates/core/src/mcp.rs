@@ -15,8 +15,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::net::UnixListener;
 
 use crate::actions::{Action, Context};
 use crate::compose::{self, Compose, ReplyKind};
@@ -59,7 +60,9 @@ struct Session {
     initialized: bool,
 }
 
-/// Listens on `socket` until the process ends. Each connection is one agent session.
+/// Listens on `socket` (Unix domain socket on Unix, named pipe on Windows)
+/// until the process ends. Each connection is one agent session.
+#[cfg(unix)]
 pub async fn serve(socket: &Path, jolta: Jolta, engine: Arc<Engine>, sink: Sink) -> Result<()> {
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket)?;
@@ -75,8 +78,45 @@ pub async fn serve(socket: &Path, jolta: Jolta, engine: Arc<Engine>, sink: Sink)
     }
 }
 
-async fn session(ctx: Arc<Ctx>, stream: UnixStream) -> Result<()> {
-    let (read, mut write) = stream.into_split();
+/// Maps `socket` to a Windows named pipe path. A `\\.\pipe\...` path is used
+/// as-is; any other path becomes `\\.\pipe\jolta-<sanitized file name>`.
+#[cfg(windows)]
+pub fn pipe_name(socket: &Path) -> String {
+    let s = socket.to_string_lossy();
+    if s.starts_with(r"\\.\pipe\") {
+        return s.into_owned();
+    }
+    let leaf = socket.file_name().and_then(|n| n.to_str()).unwrap_or("mcp");
+    let clean: String = leaf.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    format!(r"\\.\pipe\jolta-{clean}")
+}
+
+#[cfg(windows)]
+pub async fn serve(socket: &Path, jolta: Jolta, engine: Arc<Engine>, sink: Sink) -> Result<()> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let name = pipe_name(socket);
+    let ctx = Arc::new(Ctx { jolta, engine, sink });
+    let mut server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&name)?;
+    loop {
+        server.connect().await?;
+        let connected = server;
+        server = ServerOptions::new()
+            .reject_remote_clients(true)
+            .create(&name)?;
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = session(ctx, connected).await {
+                tracing::debug!("MCP session ended: {e}");
+            }
+        });
+    }
+}
+
+async fn session<S: AsyncRead + AsyncWrite + Unpin>(ctx: Arc<Ctx>, stream: S) -> Result<()> {
+    let (read, mut write) = tokio::io::split(stream);
     let mut lines = BufReader::new(read).lines();
     let mut session = Session::default();
     while let Some(line) = lines.next_line().await? {

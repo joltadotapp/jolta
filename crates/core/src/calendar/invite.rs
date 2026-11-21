@@ -138,7 +138,7 @@ mod tests {
 
         let d = j.store.read(|c| draft::draft_from_prefill(c, &p, Utc::now(), Brussels)).unwrap();
         assert_eq!((d.room.as_str(), d.room_name.as_str(), d.people.len()), ("bruegel@rooms.example", "Bruegel", 1), "the editor opens with them");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -182,6 +182,6 @@ mod tests {
         j.store.write(|tx| crate::store::set_default_calendar(tx, Some(work))).unwrap();
         let other = j.store.read(|c| prefill(c, &picked(AccountId(3)))).unwrap();
         assert_eq!(other.calendar, Some(work), "an account without a calendar of its own uses the default one");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 }

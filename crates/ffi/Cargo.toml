@@ -7,7 +7,7 @@ publish.workspace = true
 
 [lib]
 name = "jolta_ffi"
-crate-type = ["staticlib", "lib"]
+crate-type = ["staticlib", "cdylib", "lib"]
 [dependencies]
 jolta-core.workspace = true
 uniffi.workspace = true

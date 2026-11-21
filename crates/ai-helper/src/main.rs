@@ -53,7 +53,7 @@ fn main() {
     engine::run(rx, cancel);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod engine {
     use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -229,7 +229,7 @@ mod engine {
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 mod engine {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, mpsc};

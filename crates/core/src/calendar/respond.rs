@@ -612,7 +612,7 @@ pub(crate) mod tests {
         assert!(ics.contains("PARTSTAT=TENTATIVE") && ics.contains("COMMENT:Ten minutes late"), "{ics}");
 
         assert_eq!(card_answer(&j, message, mail!("google-request.eml")), Some(Response::Tentative), "the card shows the answer kept");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// (state, seconds until it goes, PARTSTAT and COMMENT) of each outbox row.
@@ -673,7 +673,7 @@ pub(crate) mod tests {
         again(Answer::Accept, None, true);
         let states: Vec<String> = replies(&j).into_iter().map(|(state, ..)| state).collect();
         assert_eq!(states, ["sent", "failed", "queued"], "a reply that failed for good is sent again, once");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -688,7 +688,7 @@ pub(crate) mod tests {
         run(&j, request(message, Answer::Accept, None, true, false)).unwrap();
         assert_eq!(outbox(&j).len(), 1, "answering again with a reply sends one");
         assert_eq!(card_answer(&j, message, mail!("google-request.eml")), Some(Response::Accepted));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -714,7 +714,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(kept, [(String::new(), "accepted".to_string())], "the series answer replaces the occurrence's");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn kept_answers(j: &Jolta) -> Vec<(String, String)> {
@@ -748,7 +748,7 @@ pub(crate) mod tests {
         assert!(ics.contains("RECURRENCE-ID:20261112T090000Z"), "{ics}");
         assert_eq!(kept_answers(&j), [("20261112T090000 UTC".to_string(), "declined".to_string())], "kept for the occurrence, not the series");
         assert_eq!(card_answer(&j, message, raw.as_bytes()), Some(Response::Declined));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -764,7 +764,7 @@ pub(crate) mod tests {
         run(&j, request(message, Answer::Decline, None, false, false)).unwrap();
         assert!(replies(&j).is_empty(), "declining the series without a reply takes the occurrence's Accept back");
         assert_eq!(kept_answers(&j), [(String::new(), "declined".to_string())]);
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Two of the user's accounts are invited, the other one listed first.
@@ -795,7 +795,7 @@ pub(crate) mod tests {
         assert!(ics.contains("METHOD:COUNTER") && sender == "me@example.com", "{ics}");
         let attendees: Vec<&str> = ics.lines().filter(|l| l.starts_with("ATTENDEE")).collect();
         assert_eq!(attendees, ["ATTENDEE;PARTSTAT=TENTATIVE:mailto:me@example.com"], "a proposal too speaks for the receiving account alone");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The account's copy, synced with the aliases its server knows, lets
@@ -905,7 +905,7 @@ pub(crate) mod tests {
             let err = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(rsvp::answer(&j, &direct)).unwrap_err().to_string();
             assert!(err.contains("shared with you"), "{case}: {err}");
             assert_eq!(outbox(&j).len(), 1, "{case}: nothing more went out");
-            std::fs::remove_dir_all(&j.data_dir).unwrap();
+            let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
         }
     }
 
@@ -942,7 +942,7 @@ pub(crate) mod tests {
         let done = run(&j, request(message, Answer::Accept, None, true, false)).expect("answered by mail, not through the organizer's copy");
         assert_eq!(done.text, "Accepted. Jolta emailed Me.");
         assert_eq!(outbox(&j).len(), 1);
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An answer sent by mail holds for an update with a new title and
@@ -971,7 +971,7 @@ pub(crate) mod tests {
         let sent: Vec<String> = replies(&j).into_iter().map(|(state, ..)| state).collect();
         assert_eq!(sent, ["sent", "queued"], "the same answer to the moved meeting is a new reply");
         assert!(reply_ics(&outbox(&j)[1].3).contains("SEQUENCE:2"));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Taken off a meeting and invited again (C3 U11, A5): the answer given
@@ -1004,7 +1004,7 @@ pub(crate) mod tests {
         run(&j, request(m3, Answer::Accept, None, true, false)).unwrap();
         import(&j, dated(9, "r0", "CANCEL").as_bytes());
         assert_eq!(card_answer(&j, m3, again.as_bytes()), Some(Response::Accepted), "an older cancellation read late");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// "Don't send a reply" keeps the version answered as a reply mail
@@ -1044,7 +1044,7 @@ pub(crate) mod tests {
         let daily = version("w3", "quiet-series", "REQUEST", 2, "20261104T100000Z", &format!("{series}RRULE:FREQ=DAILY\r\n"));
         assert_eq!(both(import(&j, daily.as_bytes()), &daily), asked, "weekly became daily");
         assert!(outbox(&j).is_empty());
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The reply mail names no repeat rule: the request it answered does.
@@ -1064,7 +1064,7 @@ pub(crate) mod tests {
         let daily = version("v3", "sync", "REQUEST", 2, "20261104T100000Z", &format!("{series}RRULE:FREQ=DAILY\r\n"));
         let m3 = import(&j, daily.as_bytes());
         assert_eq!(card_answer(&j, m3, daily.as_bytes()), Some(Response::NeedsAction), "weekly became daily");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The series answer covers an occurrence invited to alone while it
@@ -1088,7 +1088,7 @@ pub(crate) mod tests {
         let moved = occurrence("o2", "20261118T133000Z", "Standup");
         let m2 = import(&j, moved.as_bytes());
         assert_eq!(card_answer(&j, m2, moved.as_bytes()), Some(Response::NeedsAction), "moved a day and five hours");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1104,7 +1104,7 @@ pub(crate) mod tests {
         let own = import(&j, own.as_bytes());
         assert!(run(&j, request(own, Answer::Accept, None, true, false)).is_err(), "the user's own meeting");
         assert!(outbox(&j).is_empty());
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Without a calendar copy the COUNTER is the answer: it goes to the
@@ -1144,7 +1144,7 @@ pub(crate) mod tests {
         run(&j, request(message, Answer::Accept, None, true, false)).unwrap();
         assert_eq!(outbox(&j).len(), 2, "a new answer after a proposal is a reply of its own");
         assert_eq!(counter_of(&outbox(&j)[1].3).0, "REPLY");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A proposal or a reply the organizer has already leaves nothing in the
@@ -1164,7 +1164,7 @@ pub(crate) mod tests {
         set_outbox(&j, "UPDATE outbox SET state = 'sent'");
         assert_eq!(mailed(request(message, Answer::Accept, None, true, false)), None, "the organizer has it");
         assert_eq!(outbox(&j).len(), 2);
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Microsoft 365 sends a new time with the answer. Once Exchange took a
@@ -1208,7 +1208,7 @@ pub(crate) mod tests {
         run(&j, request(message, Answer::Maybe, None, true, false)).expect("Exchange has this maybe, sent with the proposal");
         run(&j, friday()).expect("and still has the proposal");
         assert!(outbox(&j).is_empty(), "Exchange tells the organizer, not Jolta");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1222,7 +1222,7 @@ pub(crate) mod tests {
         let event = &ics[ics.find("BEGIN:VEVENT").unwrap()..];
         assert!(!event.contains("RRULE"), "never the whole series: {ics}");
         assert_eq!(kept_answers(&j), [("20261105T093000 Europe/Brussels".to_string(), "tentative".to_string())], "kept for the occurrence");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1243,7 +1243,7 @@ pub(crate) mod tests {
         let fixed = import(&j, raw.as_bytes());
         assert!(refused(proposing(fixed, Answer::Maybe, "2026-11-13 15:00", "2026-11-13 16:00")).contains("Ann doesn't take proposals"));
         assert!(outbox(&j).is_empty() && kept_answers(&j).is_empty(), "nothing sent, nothing kept");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A copy the user added with Add to calendar, here in the receiving
@@ -1291,7 +1291,7 @@ pub(crate) mod tests {
         answer_at(&j, Some(&crate::FolderLock::take(&j.data_dir).unwrap()), &friday(), now()).await.unwrap();
         assert_eq!(outbox(&j).len(), 1, "the same proposal again is no second mail");
         assert_eq!(server.await.unwrap(), ["PUT /cal/copy.ics If-Match \"1\"", "PUT /cal/copy.ics If-Match \"2\""], "each time quietly, over the version Jolta holds");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Check 4: an answer given while the copy's server can't be reached is
@@ -1357,7 +1357,7 @@ pub(crate) mod tests {
         assert!(!marked, "synced");
         let err = j.store.write(|tx| ops::undo(tx, queued[0].id, 0, &series::Horizon::now())).unwrap_err().to_string();
         assert!(err.contains("can't be undone"), "{err}");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A second, different answer given while the first still waits takes
@@ -1385,7 +1385,7 @@ pub(crate) mod tests {
         let ops = j.store.read(|c| store::calendar_ops(c, 10)).unwrap();
         let answers: Vec<Option<Answer>> = ops.iter().map(|o| match &o.write { crate::calendar::ops::Write::Answer { answered, .. } => Some(answered.answer), _ => None }).collect();
         assert_eq!(answers, [Some(Answer::Decline)], "the decline alone waits");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Answered without the data folder's lock, while another program syncs
@@ -1418,7 +1418,7 @@ pub(crate) mod tests {
         assert_eq!(done.text, "Accepted. Jolta emailed Ann. It reaches your calendar as soon as Jolta reaches it.");
         assert_eq!(waiting(&j), [(None, Answer::Accept)], "queued for the program that syncs");
         assert_eq!(server.accept().map(|_| ()).unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nothing reached the server");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A copy the user added elsewhere follows an answer only from the
@@ -1456,7 +1456,7 @@ pub(crate) mod tests {
         );
         assert_eq!(outbox(&j).len(), 1, "the reply mail waits in the outbox as ever");
         assert_eq!(server.accept().map(|_| ()).unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nothing reached the server");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A CalDAV calendar whose server can't be reached, holding `ics` as
@@ -1508,7 +1508,7 @@ pub(crate) mod tests {
         assert!(rsvp::answer_or_queue(&j, Some(&crate::FolderLock::take(&j.data_dir).unwrap()), &rsvp).await.unwrap());
         let queued = waiting(&j);
         assert!(queued.len() == 1 && queued[0].0.as_deref().is_some_and(|r| r.contains("1119")), "{queued:?}");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An answer to the whole series takes the place of one to an
@@ -1524,6 +1524,6 @@ pub(crate) mod tests {
         let all = Rsvp { scope: Scope::Series, answer: Answer::Accept, ..one };
         assert!(rsvp::answer_or_queue(&j, Some(&crate::FolderLock::take(&j.data_dir).unwrap()), &all).await.unwrap());
         assert_eq!(waiting(&j), [(None, Answer::Accept)], "the series answer alone");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -239,7 +239,7 @@ mod tests {
         let people = s.read(|c| People::build(c, NOW, &[])).unwrap();
         assert_eq!(addresses(people.suggest("gre", None, &[], 5)), ["greta@example.com"], "written to from the alias");
         assert!(people.suggest("shop", None, &[], 5).is_empty(), "the alias itself is never suggested");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(s); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -260,7 +260,7 @@ mod tests {
         assert!(people.suggest("news", None, &[], 5).is_empty(), "senders you never answered don't");
         assert!(people.suggest("me", None, &[], 5).is_empty(), "your own addresses don't");
         assert!(people.suggest("jan", None, &["JAN@example.com".into()], 5).iter().all(|p| p.address != "jan@example.com"));
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(s); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Decision 10 in the C3 spec: one clear match the user has written to
@@ -290,7 +290,7 @@ mod tests {
         let people = s.read(|c| People::build(c, NOW, &[])).unwrap();
         let Match::Unclear(choices) = people.resolve("Jan") else { panic!("two Jans") };
         assert!(addresses(choices).starts_with(&["jc@example.com".to_string(), "jan@example.com".to_string()]));
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(s); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -310,7 +310,7 @@ mod tests {
         .unwrap();
         let people = s.read(|c| People::build(c, NOW + 120, &[])).unwrap();
         assert!(addresses(people.suggest("jan", None, &[], 5)).contains(&"jan@example.com".to_string()));
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(s); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -324,6 +324,6 @@ mod tests {
         s.write(|tx| forget(tx, "zonder@example.net", NOW)).unwrap();
         let people = s.read(|c| People::build(c, NOW, &book)).unwrap();
         assert!(people.suggest("zonder", None, &[], 5).is_empty(), "a forgotten book entry stays forgotten");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(s); std::fs::remove_dir_all(dir).unwrap();
     }
 }

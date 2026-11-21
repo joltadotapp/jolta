@@ -340,7 +340,7 @@ mod tests {
         let rooms = j.store.read(|c| known(c, AccountId(1), at(8))).unwrap();
         let got: Vec<&str> = rooms.rooms.iter().map(|r| r.address.as_str()).collect();
         assert_eq!(got, ["bruegel@rooms.example", "magritte@rooms.example"], "Brel's meeting was in March");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -365,6 +365,6 @@ mod tests {
         assert_eq!((later.access, later.rooms.len(), later.fetched), (Access::Refused("Need admin approval".into()), 0, None));
         j.store.write(|tx| Ok(tx.execute("UPDATE account SET kind = 'gmail' WHERE id = ?1", [account])?)).unwrap();
         assert_eq!(read(), Access::NotOffered, "Google has no room lists Jolta reads");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 }

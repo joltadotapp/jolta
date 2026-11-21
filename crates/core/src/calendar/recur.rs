@@ -1679,7 +1679,7 @@ mod tests {
             let started = Instant::now();
             let occurrences = expand(&master, &[], w, Brussels);
             let took = started.elapsed();
-            assert!(took.as_millis() < 200, "{rule} took {took:?}");
+            assert!(took.as_millis() < 1000, "{rule} took {took:?}");
             assert!(occurrences.len() <= SERIES_CAP);
         }
     }

@@ -302,7 +302,7 @@ mod tests {
         j.store.write(|tx| Ok(tx.execute_batch("UPDATE outbox SET state = 'sent'")?)).unwrap();
         assert_eq!(run(decline(&j, message)).unwrap().mailed_from, None, "nothing left to send");
         assert_eq!(outbox(&j).len(), 1, "declined twice, one mail");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -326,7 +326,7 @@ mod tests {
         let m = import(&j, stranger.as_bytes());
         assert!(run(decline(&j, m)).unwrap_err().to_string().contains("no proposal"));
         assert!(outbox(&j).is_empty());
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The user proposed a new time to Ann's meeting; only Ann's no counts.
@@ -352,7 +352,7 @@ mod tests {
         let forged = no("d2", "eve@example.com");
         let c = card_of(&j, import(&j, forged.as_bytes()), &forged);
         assert!(notes(&c).contains(&"This isn't from the meeting's organizer"), "{:?}", notes(&c));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Bo's mail holds a COUNTER naming Eve before Bo's own: for a meeting
@@ -400,7 +400,7 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, vec![("bo@example.com".to_string(), true); 4], "to Bo, about Bo's proposal");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn save(j: &Jolta, d: &EventDraft) -> Option<crate::calendar::ops::CalendarOpId> {
@@ -457,7 +457,7 @@ mod tests {
         assert!(!notes(&c).iter().any(|n| n.contains("newer version")), "{:?}", notes(&c));
         let ops = j.store.read(|c| store::calendar_ops(c, 10)).unwrap();
         assert!(ops.is_empty(), "nothing more queued");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Check 2: a proposal for one occurrence opens that occurrence, where
@@ -489,7 +489,7 @@ mod tests {
 
         let d = accept("o2", "20261117T090000Z");
         assert_eq!(d.base.as_ref().map(|b| b.span.bounds(Brussels)), Some(Bounds::Utc { start: at("2026-11-18 13:00"), end: at("2026-11-18 13:30") }), "the moved one, where it is now");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Check 1: a meeting the account organizes, held only in a calendar
@@ -515,7 +515,7 @@ mod tests {
         let p = card_of(&j, message, &raw).proposal.expect("Bo's proposal");
         assert_eq!((p.accepting, p.declining.is_some()), (None, true));
         assert!(run(accept_draft(&j, message)).unwrap_err().to_string().contains("own calendar"));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A meeting in a calendar on this Mac that sends its invitations from
@@ -534,7 +534,7 @@ mod tests {
         assert_eq!(a.draft.calendar, here, "the copy on this Mac");
         save(&j, &a.draft).expect("one update queued");
         assert!(card_of(&j, message, &raw).proposal.is_some_and(|p| p.accepted), "and it reads accepted after");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A version after the one the guest proposed against that only changed
@@ -571,7 +571,7 @@ mod tests {
         let c = card_of(&j, message, &raw);
         assert!(c.outdated, "the meeting moved since Bo proposed");
         assert_eq!(c.proposal.and_then(|p| p.accepting), None);
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
 
         let (j, calendar) = jolta("proposal-cancelled");
         my_meeting(&j, calendar);
@@ -580,7 +580,7 @@ mod tests {
         let message = import(&j, raw.as_bytes());
         let c = card_of(&j, message, &raw);
         assert!(c.outdated && notes(&c).iter().any(|n| n.contains("cancelled")), "a cancellation naming Bo ends it: {:?}", notes(&c));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A cancellation of the whole series, later than a proposal for one of
@@ -605,7 +605,7 @@ mod tests {
         import(&j, cancel.as_bytes());
         let c = card_of(&j, message, &raw);
         assert!(c.outdated && c.proposal.is_none_or(|p| p.accepting.is_none()), "{:?}", c.notes);
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A guest's proposal for a meeting someone else organizes, copied to
@@ -624,7 +624,7 @@ mod tests {
         assert!(run(decline(&j, message)).unwrap_err().to_string().contains("Only the meeting's organizer"));
         assert!(run(accept_draft(&j, message)).unwrap_err().to_string().contains("Only the meeting's organizer"));
         assert!(outbox(&j).is_empty());
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A proposal for one occurrence is set against that occurrence: where
@@ -647,7 +647,7 @@ mod tests {
         };
         assert_eq!(now_for("o1", "20261124T090000Z").as_deref(), Some("Tue 24 Nov · 10:00 to 10:30"), "an unchanged occurrence, named in UTC");
         assert_eq!(now_for("o2", "20261117T090000Z").as_deref(), Some("Wed 18 Nov · 14:00 to 14:30"), "the moved one, where it is now");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Exchange's COUNTER names no ORGANIZER and puts "New Time Proposed:"
@@ -668,7 +668,7 @@ mod tests {
         let c = card_of(&j, message, &raw);
         assert_eq!(c.title, "Planning", "the meeting's own title");
         assert_eq!(c.proposal.and_then(|p| p.declining), Some(message), "the user's meeting: Decline proposal");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
 
         let (j, calendar) = jolta("proposal-exchange-theirs");
         let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:plan\r\nSEQUENCE:1\r\nDTSTART:20261112T150000Z\r\nDTEND:20261112T160000Z\r\nSUMMARY:Planning\r\n\
@@ -678,6 +678,6 @@ mod tests {
         let raw = exchange("x2");
         let c = card_of(&j, import(&j, raw.as_bytes()), &raw);
         assert!(c.proposal.is_none() && notes(&c).contains(&"This isn't from one of the meeting's guests"), "Ann's meeting, not the user's: {:?}", notes(&c));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 }

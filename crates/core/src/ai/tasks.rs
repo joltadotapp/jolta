@@ -634,6 +634,6 @@ Date: Tue, 17 Nov 2026 10:00:00 +0100\r\n\r\nPlease pay [view invoice](http://12
 - Files are in shared folder (file:///System/Applications/Calculator.app) by Ann (x-dummy://open?id=1).";
         assert_eq!(summary.text, want);
         assert_eq!(jolta.store.read(|c| cached_summary(c, thread)).unwrap().unwrap().text, want, "the saved summary");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 }

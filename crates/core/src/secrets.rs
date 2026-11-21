@@ -1,5 +1,6 @@
-//! Account secrets in the macOS Keychain. Each account has its own
-//! `secret_ref`, so data folders never share or overwrite an entry.
+//! Account secrets in the platform credential store (macOS Keychain,
+//! Windows Credential Manager). Each account has its own `secret_ref`, so data
+//! folders never share or overwrite an entry.
 
 use std::sync::{Arc, Once};
 
@@ -9,15 +10,28 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 
+#[cfg(target_os = "macos")]
 const SERVICE: &str = "app.jolta.mac";
+#[cfg(not(target_os = "macos"))]
+const SERVICE: &str = "app.jolta";
 
 static ONCE: Once = Once::new();
 
 fn init() {
     ONCE.call_once(|| {
+        #[cfg(target_os = "macos")]
         let store = apple_native_keyring_store::keychain::Store::new()
-            .expect("the login keychain store can always be created");
-        keyring_core::set_default_store(store as Arc<keyring_core::CredentialStore>);
+            .expect("the login keychain store can always be created")
+            as Arc<keyring_core::CredentialStore>;
+        #[cfg(target_os = "windows")]
+        let store = windows_native_keyring_store::Store::new()
+            .expect("the Windows credential store can always be created")
+            as Arc<keyring_core::CredentialStore>;
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let store = keyring_core::mock::Store::new()
+            .expect("the mock store can always be created")
+            as Arc<keyring_core::CredentialStore>;
+        keyring_core::set_default_store(store);
     });
 }
 

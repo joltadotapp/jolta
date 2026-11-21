@@ -474,7 +474,7 @@ mod tests {
 
         j.store.write(|tx| store::remove_item(tx, personal, "theirs", store::Removal::Deleted, &Horizon::around(Utc::now(), Brussels)).map(|_| ())).unwrap();
         assert!(card_of(&j, v2_id, &v2).adding.is_some(), "the copy was deleted in the calendar: Add again");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -491,7 +491,7 @@ mod tests {
         let own = j.store.read(|c| choices(c, "sync", Some(&OTHER.to_uppercase()))).unwrap();
         assert!(own.is_empty(), "a meeting this account organizes is in its calendar already: {own:?}");
         let _ = personal;
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -522,7 +522,7 @@ mod tests {
         hold(&j, team, "copy", &events_of(&v1));
         added(&j, team, "sync", "copy", &v1);
         assert_eq!(card_of(&j, id, &cancel).removing, None, "a calendar that went read-only");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -537,7 +537,7 @@ mod tests {
         let id = import(&j, one.as_bytes());
         let (rid, day) = card_of(&j, id, &one).removing.expect("the added series holds 17 November").occurrence.unwrap();
         assert_eq!((rid, day.as_str()), (at(17), "Tue 17 Nov"));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The copy is the object Jolta created. Once it is gone, another event
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!((c.updating, c.adding), (None, None), "Personal holds the UID, Team is read-only and Side hidden");
         j.store.write(|tx| store::set_calendar_shown(tx, side, true)).unwrap();
         assert!(card_of(&j, v2_id, &v2).adding.is_some(), "the user can add it again");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A copy added to a calendar of the account the invitation came to, as
@@ -594,7 +594,7 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 11, 4, 9, 0, 0).unwrap();
         let listed = j.store.read(|c| store::thread_invitations(c, &[thread], now, Brussels)).unwrap();
         assert_eq!(listed.get(&thread), Some(&store::InvitationState::Answered(Response::Accepted)));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The organizer the copy was added from stays the meeting's, also once
@@ -622,7 +622,7 @@ mod tests {
         let v2 = version("v2", "sync", "REQUEST", 1, "20261104T092000Z", &moved);
         let v2_id = import(&j, v2.as_bytes());
         assert!(card_of(&j, v2_id, &v2).updating.is_some(), "the organizer's own update still is one");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An answer by mail follows into the copy as the invitation scoped it.
@@ -650,7 +650,7 @@ mod tests {
         assert_eq!(target("standup", Some(at(17))), Some(Scope::Occurrence(at(17))), "a changed occurrence answered alone stays alone");
         assert_eq!(target("standup", Some(at(24))), Some(Scope::Occurrence(at(24))));
         assert_eq!(target("standup", None), Some(Scope::Series));
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Update, an answer that follows and Remove from calendar go to the
@@ -688,7 +688,7 @@ mod tests {
         let (dav, calendar, server) = caldav_server(vec![("412 Precondition Failed", None, None)]).await;
         Source::CalDav(dav).remove(&calendar, &target).await.unwrap();
         assert_eq!(server.await.unwrap(), ["PUT /cal/theirs If-Match \"1\""], "Remove from calendar");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The object and the changed occurrence an answer or an update for
@@ -738,7 +738,7 @@ mod tests {
             store_as(theirs_moved, &both(theirs_master));
             assert_eq!(on_the_17th(&j, uid).await, (theirs.to_string(), Some(theirs_moved.to_string()), vec![theirs_moved.to_string()]), "{uid}: its own changed 17th");
         }
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An occurrence the user added alone is the object Jolta created, also
@@ -770,7 +770,7 @@ mod tests {
         let (_, target, added) = super::super::remove::target(&j, AccountId(1), "one", Some(at(17))).await.unwrap();
         assert!(added);
         assert_eq!(target.event.remote_id, "theirs.ics", "Remove from calendar");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn at(day: u32) -> Moment {

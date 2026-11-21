@@ -227,7 +227,7 @@ mod tests {
         assert!(listed(&store, account).contains(&("sales@example.com".to_string(), "Back".to_string(), AliasSource::Manual)), "adding a removed one brings it back");
         store.write(|tx| set_provider_aliases(tx, account, &[])).unwrap();
         assert_eq!(listed(&store, account).len(), 2, "only the user's own are left");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(store); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -246,7 +246,7 @@ mod tests {
             [("sales@example.com".to_string(), "Our sales".to_string(), AliasSource::Provider)],
             "a rename survives the next list, and a removal survives a list that left the address out"
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(store); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -261,7 +261,7 @@ mod tests {
         assert!(!store.read(own_addresses).unwrap().contains(&"team@example.com".to_string()));
         store.write(|tx| set_provider_aliases(tx, account, &provider(&[("team@example.com", "")]))).unwrap();
         assert_eq!(listed(&store, account).len(), 1, "a manual one removed is gone for good, so a provider may list it again");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(store); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -272,6 +272,6 @@ mod tests {
         }
         store.write(|tx| add_alias(tx, account, "two@example.com", "")).unwrap();
         assert!(store.write(|tx| add_alias(tx, account, "Two@example.com", "")).is_err(), "already there");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(store); std::fs::remove_dir_all(dir).unwrap();
     }
 }

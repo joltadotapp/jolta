@@ -244,6 +244,6 @@ mod tests {
         for error in [sort.unwrap_err(), summary.unwrap_err()] {
             assert!(error.to_string().contains("model in Settings"), "{error}");
         }
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 }

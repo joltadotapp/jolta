@@ -888,6 +888,7 @@ mod tests {
         assert_eq!(from_of(&s, Some(inboxes[1])).1.as_deref(), Some("sales@gmail.test"), "the default alias in its own account");
         assert_eq!(from_of(&s, Some(inboxes[0])), (1, None, "\n\nFrom iCloud".into()), "another account's inbox is that account");
         assert_eq!(from_of(&s, Some(inboxes[3])).0, 2, "a mailbox that can't send falls back to the default");
+        drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -904,6 +905,7 @@ mod tests {
         s.write(|tx| store::delete_account(tx, AccountId(3))).unwrap();
         assert_eq!(from_of(&s, None).0, 1, "its account was removed");
         assert_eq!(s.read(default_sender).unwrap(), Some(store::SenderChoice { account: AccountId(1), alias: None }));
+        drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -918,6 +920,7 @@ mod tests {
         let id = s.read(|c| store::aliases(c, AccountId(2))).unwrap()[0].id;
         s.write(|tx| store::remove_alias(tx, id)).unwrap();
         assert_eq!(address(&s), "me@gmail.test", "a draft from it goes out from the account");
+        drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -936,6 +939,7 @@ mod tests {
         .unwrap();
         let raw = format!("{headers}\r\nSubject: Hello\r\nMessage-ID: <m@x.test>\r\n\r\nHi\r\n");
         let c = s.read(|conn| reply(conn, MessageId(1), raw.as_bytes(), kind, 0)).unwrap();
+        drop(s);
         std::fs::remove_dir_all(dir).unwrap();
         c
     }
@@ -958,6 +962,7 @@ mod tests {
         };
         assert_eq!(draft("Sales <SALES@gmail.test>").as_deref(), Some("sales@gmail.test"));
         assert_eq!(draft("me@gmail.test"), None);
+        drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

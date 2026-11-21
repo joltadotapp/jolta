@@ -135,6 +135,6 @@ mod tests {
         assert_eq!(left, 2, "the fired one and the one still waiting");
         s.write(|tx| clear_fired_reminders(tx, ThreadId(2))).unwrap();
         assert_eq!(inbox(&s, "in:inbox"), [ThreadId(3), ThreadId(1)]);
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(s); std::fs::remove_dir_all(dir).unwrap();
     }
 }

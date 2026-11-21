@@ -509,7 +509,7 @@ pub(crate) mod tests {
         let q = draft(&jolta, &ai, &people, "Lunch with Jan fri 12:30 at Mok", now, Brussels, &prefs(), &Cancel::default()).await.unwrap();
         assert!(!q.by_ai, "the parser read it all, so the model isn't asked");
         assert_eq!(q.draft.location, "Mok");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -524,7 +524,7 @@ pub(crate) mod tests {
         assert!(waited >= LIMIT && waited < LIMIT + Wait::from_secs(2), "{waited:?}");
         assert!(!q.by_ai);
         assert_eq!(q.draft.title, "drinks the after next around six");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -543,6 +543,6 @@ pub(crate) mod tests {
         let q = draft(&jolta, &ai, &people, "Read chapter 12", now().with_timezone(&Utc), Brussels, &prefs(), &Cancel::default()).await.unwrap();
         assert!(!q.by_ai && q.dropped.is_empty() && q.focus_time);
         assert_eq!(q.draft.title, "Read chapter 12");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(jolta); std::fs::remove_dir_all(dir).unwrap();
     }
 }

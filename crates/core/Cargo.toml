@@ -15,10 +15,6 @@ tokio-rustls.workspace = true
 rustls-platform-verifier.workspace = true
 mail-parser.workspace = true
 keyring-core.workspace = true
-apple-native-keyring-store = { workspace = true, features = ["keychain"] }
-security-framework.workspace = true
-security-framework-sys.workspace = true
-core-foundation.workspace = true
 sha2.workspace = true
 hex.workspace = true
 tracing.workspace = true
@@ -36,3 +32,12 @@ chrono-tz.workspace = true
 calcard.workspace = true
 rrule.workspace = true
 quick-xml.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { workspace = true, features = ["keychain"] }
+security-framework.workspace = true
+security-framework-sys.workspace = true
+core-foundation.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store.workspace = true

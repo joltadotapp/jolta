@@ -627,7 +627,7 @@ mod tests {
         let done = file(&j).expect("both filed");
         assert_eq!(done.text, "Filed 2 responses");
         assert_eq!(j.store.read(|c| store::op(c, done.op)).unwrap().unwrap().0.messages.len(), 2, "in one op");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -645,7 +645,7 @@ mod tests {
         assert!(filed(&j, &later));
         j.store.write(|tx| store::set_file_responses(tx, true, now().timestamp())).unwrap();
         assert_eq!(j.store.read(store::file_responses_since).unwrap(), Some(on), "on again keeps its start");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -657,7 +657,7 @@ mod tests {
         assert!(!filed(&j, &exchange("ann", "bo@example.com", "bo@example.com", Some("ann@example.com"), "")), "Ann's meeting");
         meeting(&j, calendar, "me.alias@example.com", &[ME, "me.alias@example.com"], "");
         assert!(filed(&j, &exchange("alias", "bo@example.com", "bo@example.com", Some("me.alias@example.com"), "")), "the account's alias organizes it");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Google marks a shared calendar's owner as the copy's `self`, so on
@@ -669,7 +669,7 @@ mod tests {
             j.store.write(|tx| Ok(tx.execute("UPDATE calendar SET access = ?1, source = ?2, remote_id = ?3", [access, source, remote_id])?)).unwrap();
             meeting(&j, calendar, "ann@example.com", &[ME, "ann@example.com"], "");
             assert!(!filed(&j, &exchange("ann", "bo@example.com", "bo@example.com", Some("ann@example.com"), "")), "Ann's meeting on her {source} calendar shared with {access}");
-            std::fs::remove_dir_all(&j.data_dir).unwrap();
+            let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
         }
     }
 
@@ -682,7 +682,7 @@ mod tests {
         assert!(!filed(&j, &exchange("ann", "bo@example.com", "bo@example.com", Some("ann@example.com"), "")), "another organizer with the same UID");
         assert!(!filed(&j, &exchange("apple", "noreply@email.apple.com", "bo@example.com", Some(ME), "")), "iCloud's sender, seen only on organizers' invitations");
         assert!(filed(&j, &exchange("google", "calendar-notification@google.com", "bo@example.com", Some(ME), "")), "Google sending for Bo");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Google's guest list names everyone invited, whom the reply itself
@@ -698,7 +698,7 @@ mod tests {
         assert!(!filed(&j, &reply("without-cy")), "a guest the copy doesn't name");
         meeting(&j, calendar, ME, &[ME], "ATTENDEE;CN=Cy Berg:mailto:cy@example.com\r\n");
         assert!(filed(&j, &reply("with-cy")), "a guest the copy names");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -717,7 +717,7 @@ mod tests {
         let moved = "RECURRENCE-ID;TZID=Europe/Brussels:20261127T100000\r\n";
         assert!(filed(&j, &exchange("moved", "cy@example.com", "cy@example.com", None, moved)), "a guest of the moved occurrence only");
         assert!(!filed(&j, &exchange("stranger", "eve@example.com", "eve@example.com", None, unchanged)), "a stranger's");
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -735,6 +735,6 @@ mod tests {
         meeting(&j, calendar, ME, &[ME], "");
         assert_eq!(file(&j), None, "settled after a day");
         assert_eq!(mailboxes(&j, late), [INBOX]);
-        std::fs::remove_dir_all(&j.data_dir).unwrap();
+        let dir = j.data_dir.clone(); drop(j); std::fs::remove_dir_all(dir).unwrap();
     }
 }

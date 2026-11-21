@@ -570,13 +570,48 @@ pub fn clear(span: &Span) -> Span {
 
 /// An image's path as the URL a body names it by.
 fn file_url(path: &str) -> String {
-    reqwest::Url::from_file_path(path).map(|u| u.as_str().replace(')', "%29")).unwrap_or_default()
+    if let Ok(u) = reqwest::Url::from_file_path(path) {
+        return u.as_str().replace(')', "%29");
+    }
+    // On Windows, drafts from macOS or tests may hold POSIX paths (`/Users/...`).
+    #[cfg(windows)]
+    if path.starts_with('/') {
+        if let Ok(mut u) = reqwest::Url::parse("file:///") {
+            if let Ok(mut segs) = u.path_segments_mut() {
+                segs.extend(path.trim_start_matches('/').split('/'));
+            }
+            return u.as_str().replace(')', "%29");
+        }
+    }
+    String::new()
 }
 
 /// The path a `file:` URL names.
 fn file_path(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url).ok().filter(|u| u.scheme() == "file")?;
-    Some(url.to_file_path().ok()?.to_str()?.to_string())
+    if let Ok(path) = url.to_file_path() {
+        return Some(path.to_str()?.to_string());
+    }
+    #[cfg(windows)]
+    if url.host_str().is_none() && url.path().starts_with('/') {
+        let bytes = url.path().as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && let Ok(b) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
+            {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        return String::from_utf8(out).ok();
+    }
+    None
 }
 
 fn unescape(chars: &[char]) -> String {
