@@ -1,0 +1,157 @@
+<ContentDialog
+    x:Class="Jolta.Scheduling.RoomPickerDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Add a room"
+    PrimaryButtonText="Add Room"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    IsPrimaryButtonEnabled="False"
+    PrimaryButtonClick="OnPrimaryButtonClick"
+    Opened="OnDialogOpened"
+    Closing="OnDialogClosing">
+
+    <Grid x:Name="RootGrid" Width="460" RowSpacing="0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Search input -->
+        <Border x:Name="SearchBorder"
+                Grid.Row="0"
+                CornerRadius="6"
+                BorderThickness="1"
+                Padding="10,0"
+                Height="36">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="SearchIcon"
+                           Grid.Column="0"
+                           Text="&#xE721;"
+                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                           FontSize="13"
+                           VerticalAlignment="Center" />
+                <TextBox x:Name="SearchBox"
+                         Grid.Column="1"
+                         PlaceholderText="Search rooms or type a room's address"
+                         FontSize="13"
+                         BorderThickness="0"
+                         Padding="0,5"
+                         VerticalAlignment="Center"
+                         TextChanged="OnSearchTextChanged"
+                         PreviewKeyDown="OnSearchPreviewKeyDown" />
+                <ProgressRing x:Name="LoadingRing"
+                              Grid.Column="2"
+                              Width="15"
+                              Height="15"
+                              IsActive="False"
+                              Visibility="Collapsed"
+                              VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <!-- Filter chips row -->
+        <Grid Grid.Row="1" Margin="0,10,0,8" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Button x:Name="FreeFilterButton"
+                    Grid.Column="0"
+                    Height="28"
+                    Padding="9,0"
+                    CornerRadius="6"
+                    BorderThickness="1"
+                    Visibility="Collapsed"
+                    Click="OnFreeFilterClick">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                    <TextBlock x:Name="FreeFilterLabel" FontSize="11.5" VerticalAlignment="Center" />
+                    <TextBlock x:Name="FreeFilterCheck"
+                               Text="&#xE73E;"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                               FontSize="10"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <ComboBox x:Name="CapacityCombo"
+                      Grid.Column="1"
+                      Height="28"
+                      MinWidth="112"
+                      FontSize="11.5"
+                      CornerRadius="6"
+                      SelectionChanged="OnCapacitySelectionChanged" />
+        </Grid>
+
+        <!-- Consent / error / info notice -->
+        <Border x:Name="NoticeBorder"
+                Grid.Row="2"
+                CornerRadius="6"
+                BorderThickness="1"
+                Padding="11,8"
+                Margin="0,0,0,8"
+                Visibility="Collapsed">
+            <StackPanel Spacing="4">
+                <TextBlock x:Name="NoticeTitle"
+                           FontSize="12.5"
+                           FontWeight="SemiBold"
+                           TextWrapping="WrapWholeWords" />
+                <TextBlock x:Name="NoticeBody"
+                           FontSize="11.5"
+                           TextWrapping="WrapWholeWords"
+                           Visibility="Collapsed" />
+                <Button x:Name="NoticeActionButton"
+                        HorizontalAlignment="Left"
+                        Height="26"
+                        Padding="10,0"
+                        CornerRadius="5"
+                        BorderThickness="1"
+                        FontSize="11.5"
+                        Margin="0,3,0,0"
+                        Visibility="Collapsed"
+                        Click="OnNoticeActionClick" />
+            </StackPanel>
+        </Border>
+
+        <!-- Grouped room list -->
+        <Border x:Name="ListContainer"
+                Grid.Row="3"
+                CornerRadius="6"
+                BorderThickness="1"
+                MinHeight="140"
+                MaxHeight="300">
+            <ScrollViewer x:Name="ListScroll"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="RoomsStack" Padding="0,0,0,6" />
+            </ScrollViewer>
+        </Border>
+
+        <!-- Footer key hints & bar window label -->
+        <Grid Grid.Row="4" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel x:Name="FooterHints"
+                        Grid.Column="0"
+                        Orientation="Horizontal"
+                        Spacing="12"
+                        VerticalAlignment="Center" />
+            <TextBlock x:Name="BarWindowText"
+                       Grid.Column="1"
+                       FontSize="11"
+                       VerticalAlignment="Center" />
+        </Grid>
+    </Grid>
+</ContentDialog>
