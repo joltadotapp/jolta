@@ -312,6 +312,8 @@ public sealed partial class SettingsWindow : Window
                 BorderThickness = new Thickness(0),
                 CornerRadius = new CornerRadius(6),
                 Height = 32,
+                UseSystemFocusVisuals = false,
+                IsTabStop = false,
             };
 
             string targetId = item.Id;

@@ -41,6 +41,10 @@ public enum MailCommand
     CommandPalette,
     ToggleSidebar,
     ToggleTheme,
+    ModeMail,
+    ModeCalendar,
+    ToggleDayPanel,
+    OpenSettings,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -101,6 +105,12 @@ public sealed class KeyRouter
                     return Dispatch(e, MailCommand.ToggleSidebar);
                 case VirtualKey.T when shift:
                     return Dispatch(e, MailCommand.ToggleTheme);
+                case VirtualKey.Number1:
+                    return Dispatch(e, MailCommand.ModeMail);
+                case VirtualKey.Number2:
+                    return Dispatch(e, MailCommand.ModeCalendar);
+                case (VirtualKey)188: // OEM_COMMA (Ctrl+,)
+                    return Dispatch(e, MailCommand.OpenSettings);
                 case VirtualKey.Add:
                 case (VirtualKey)187: // OEM_PLUS ('=' / '+')
                     return Dispatch(e, MailCommand.ZoomIn);
@@ -188,6 +198,7 @@ public sealed class KeyRouter
             VirtualKey.V when !shift => MailCommand.Move,
             VirtualKey.L when !shift => MailCommand.Label,
             VirtualKey.Z when !shift => MailCommand.Undo,
+            VirtualKey.C when shift => MailCommand.ToggleDayPanel,
             VirtualKey.C when !shift => MailCommand.Compose,
             VirtualKey.R when !shift => MailCommand.Reply,
             VirtualKey.A when !shift => MailCommand.ReplyAll,
