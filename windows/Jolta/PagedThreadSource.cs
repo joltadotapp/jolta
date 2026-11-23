@@ -12,7 +12,7 @@ namespace Jolta;
 /// <summary>Lightweight row view-model materialized only for cached pages.</summary>
 public sealed class ThreadItem : INotifyPropertyChanged
 {
-    public ThreadRow Row { get; }
+    public ThreadRow Row { get; private set; }
     private bool _isFocused;
     private bool _isPicked;
     private bool _listHasKeyboard;
@@ -25,6 +25,14 @@ public sealed class ThreadItem : INotifyPropertyChanged
         _isFocused = isFocused;
         _isPicked = isPicked;
         _listHasKeyboard = listHasKeyboard;
+    }
+
+    public bool UpdateRow(ThreadRow row)
+    {
+        if (Equals(Row, row)) return false;
+        Row = row;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+        return true;
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -192,6 +200,111 @@ public sealed class PagedThreadSource : IList, INotifyCollectionChanged
         _focusedIndex = -1;
         _count = (int)_core.ListCount(_query, _sort);
         CollectionChanged?.Invoke(this, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+    }
+
+    /// <summary>
+    /// Refreshes the list without firing a destructive CollectionChanged.Reset whenever
+    /// possible (same count, or incremental growth/shrinkage during background sync and
+    /// everyday triage). Keeps WinUI 3 ListView containers alive with zero flicker.
+    /// Returns true only if a full Reset was required.
+    /// </summary>
+    public bool RefreshInPlace()
+    {
+        int oldCount = _count;
+        int newCount = (int)_core.ListCount(_query, _sort);
+        int delta = newCount - oldCount;
+
+        // Large structural jump (e.g. > 200 rows added or > 20 removed at once): full Reset.
+        if (delta > 200 || delta < -20 || oldCount == 0 || newCount == 0)
+        {
+            if (oldCount == 0 && newCount == 0) return false;
+            _pages.Clear();
+            _lru.Clear();
+            _lruNodes.Clear();
+            _focusedIndex = -1;
+            _count = newCount;
+            CollectionChanged?.Invoke(this, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+            return true;
+        }
+
+        // 1. Update all currently cached pages in place from fresh core data.
+        var cachedIndices = _pages.Keys.OrderBy(k => k).ToArray();
+        var freshTailItems = new Dictionary<int, ThreadItem>();
+        var removedTailItems = new Dictionary<int, ThreadItem>();
+        foreach (int pageIndex in cachedIndices)
+        {
+            if (!_pages.TryGetValue(pageIndex, out var existing)) continue;
+            uint offset = (uint)(pageIndex * PageSize);
+            if (offset >= newCount)
+            {
+                for (int i = 0; i < existing.Length; i++) removedTailItems[pageIndex * PageSize + i] = existing[i];
+                EvictPage(pageIndex);
+                continue;
+            }
+
+            var freshRows = _core.QueryPage(_query, _sort, offset, PageSize);
+            PagesFetched++;
+
+            int overlap = Math.Min(existing.Length, freshRows.Length);
+            for (int i = 0; i < overlap; i++)
+            {
+                existing[i].UpdateRow(freshRows[i]);
+                existing[i].IsPicked = _pickedThreadIds.Contains(freshRows[i].ThreadId);
+            }
+
+            if (freshRows.Length != existing.Length)
+            {
+                for (int i = overlap; i < existing.Length; i++) removedTailItems[pageIndex * PageSize + i] = existing[i];
+                var resized = new ThreadItem[freshRows.Length];
+                Array.Copy(existing, resized, overlap);
+                for (int i = overlap; i < freshRows.Length; i++)
+                {
+                    int globalIdx = pageIndex * PageSize + i;
+                    var added = new ThreadItem(
+                        freshRows[i],
+                        _theme,
+                        isFocused: globalIdx == _focusedIndex,
+                        isPicked: _pickedThreadIds.Contains(freshRows[i].ThreadId),
+                        listHasKeyboard: _listHasKeyboard);
+                    resized[i] = added;
+                    freshTailItems[globalIdx] = added;
+                }
+                _pages[pageIndex] = resized;
+            }
+        }
+
+        // 2. Incrementally notify WinUI 3 ListView of tail additions/removals so visible containers never tear down.
+        if (delta > 0)
+        {
+            for (int i = oldCount; i < newCount; i++)
+            {
+                _count = i + 1;
+                var item = freshTailItems.TryGetValue(i, out var ready) ? ready : GetItem(i);
+                CollectionChanged?.Invoke(this, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, item, i));
+            }
+        }
+        else if (delta < 0)
+        {
+            for (int i = oldCount - 1; i >= newCount; i--)
+            {
+                removedTailItems.TryGetValue(i, out var removed);
+                _count = i;
+                CollectionChanged?.Invoke(this, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Remove, removed, i));
+            }
+            if (_focusedIndex >= _count) _focusedIndex = _count - 1;
+        }
+
+        return false;
+    }
+
+    private void EvictPage(int pageIndex)
+    {
+        if (_lruNodes.TryGetValue(pageIndex, out var node))
+        {
+            _lru.Remove(node);
+            _lruNodes.Remove(pageIndex);
+        }
+        _pages.Remove(pageIndex);
     }
 
     public void SetTheme(GraphiteTheme theme)

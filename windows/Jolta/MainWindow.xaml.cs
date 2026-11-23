@@ -42,6 +42,8 @@ public sealed partial class MainWindow : Window
     private Stopwatch? _lastOpenSw;
     private double _lastCoreMs;
     private Task? _currentRenderTask;
+    private string? _lastSidebarSignature;
+    private string? _lastHeaderTabsSignature;
     private readonly List<string> _timings = new();
 
     public MainWindow()
@@ -97,6 +99,8 @@ public sealed partial class MainWindow : Window
             SearchBox.Text = opts.InitialQuery;
         }
 
+        _lastSidebarSignature = null;
+        _lastHeaderTabsSignature = null;
         RebuildSidebar();
         RefreshListHeaderAndTabs();
         RefreshSyncFooter();
@@ -507,6 +511,8 @@ public sealed partial class MainWindow : Window
         titleBar.ButtonHoverForegroundColor = t.Text;
         titleBar.ButtonHoverBackgroundColor = t.HoverFill;
 
+        _lastSidebarSignature = null;
+        _lastHeaderTabsSignature = null;
         RebuildSidebar();
         RefreshListHeaderAndTabs();
         RefreshSyncFooter();
@@ -527,6 +533,10 @@ public sealed partial class MainWindow : Window
     private void RebuildSidebar()
     {
         var t = ThemeStore.Active;
+        var sig = BuildSidebarSignature(t.Id);
+        if (sig == _lastSidebarSignature) return;
+        _lastSidebarSignature = sig;
+
         SidebarNavPanel.Children.Clear();
 
         SidebarNavPanel.Children.Add(MakeNavRow(
@@ -722,6 +732,35 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private string BuildSidebarSignature(string themeId)
+    {
+        var sb = new System.Text.StringBuilder(256);
+        sb.Append(themeId).Append('|').Append(Model.Source.Query).Append('|').Append(_accountsCollapsed ? '1' : '0')
+          .Append("|in:").Append(Model.UnreadCount("in:inbox"));
+        foreach (var r in Model.Roles)
+        {
+            sb.Append('|').Append(r).Append(':').Append(r == "drafts" ? 0 : Model.UnreadCount($"in:{r}"));
+        }
+        sb.Append("|sch:").Append(Model.Scheduled.Count);
+        foreach (var s in Model.Scheduled) sb.Append(',').Append(s.Token).Append(':').Append(s.SendAt);
+        sb.Append("|snz:").Append(Model.Snoozed.Count);
+        foreach (var s in Model.Snoozed.Take(5)) sb.Append(',').Append(s.ThreadId).Append(':').Append(s.WakeAt);
+        sb.Append("|acc:");
+        foreach (var a in Model.Accounts)
+        {
+            sb.Append(a.Id).Append(Model.SyncingAccountIds.Contains(a.Id) ? "*" : "").Append('[');
+            foreach (var m in a.Mailboxes)
+            {
+                if (m.Role is null || m.Role == "inbox")
+                {
+                    sb.Append(m.Id).Append(':').Append(m.Hidden ? 'H' : 'V').Append(':').Append(m.Unread).Append(',');
+                }
+            }
+            sb.Append(']');
+        }
+        return sb.ToString();
+    }
+
     private TextBlock MakeSectionLabel(string text) => new()
     {
         Text = text,
@@ -890,9 +929,38 @@ public sealed partial class MainWindow : Window
     private void RefreshListHeaderAndTabs()
     {
         bool searching = !string.IsNullOrWhiteSpace(Model.SearchText);
-        ListTitleText.Text = searching ? "Search" : Model.Source.Title;
-
         int unread = Model.UnreadCount(Model.Query);
+
+        var sig = new System.Text.StringBuilder(160);
+        sig.Append(ThemeStore.Active.Id).Append('|').Append(searching ? "S" : Model.Source.Title)
+           .Append('|').Append(unread).Append('|').Append(Model.Sort.Key).Append(':').Append(Model.Sort.Reversed)
+           .Append('|').Append(Model.ShowsSections ? "sec" : Model.ShowsSearchScope ? "scope" : "none");
+        if (Model.ShowsSections)
+        {
+            sig.Append("|all:").Append(Model.ActiveSection is null).Append(':').Append(Model.UnreadCount("in:inbox"));
+            foreach (var sec in Model.Sections)
+            {
+                sig.Append('|').Append(sec.Id).Append(':').Append(Model.ActiveSection?.Id == sec.Id)
+                   .Append(':').Append(Model.UnreadCount($"in:inbox {sec.Query}"));
+            }
+        }
+        else if (Model.ShowsSearchScope)
+        {
+            var q = Model.SearchText.Trim();
+            sig.Append('|').Append(Model.SearchScope)
+               .Append(':').Append(Model.UnreadCount(JoltaFfiMethods.SearchWithin("", q)))
+               .Append(':').Append(Model.UnreadCount(JoltaFfiMethods.SearchWithin(Model.Source.Query, q)));
+        }
+
+        string sigStr = sig.ToString();
+        if (sigStr == _lastHeaderTabsSignature)
+        {
+            UpdateCountBadge();
+            return;
+        }
+        _lastHeaderTabsSignature = sigStr;
+
+        ListTitleText.Text = searching ? "Search" : Model.Source.Title;
         ListUnreadText.Text = unread > 0 ? $"{unread:N0} unread" : "";
 
         string dir = Model.Sort.Reversed ? "↑" : "↓";
@@ -998,8 +1066,20 @@ public sealed partial class MainWindow : Window
         bool userChanged = Model.UserChangedList;
         Model.UserChangedList = false;
 
+        var scrollViewer = !fullReset ? FindDescendant<ScrollViewer>(ThreadListView) : null;
+        double savedScrollY = scrollViewer?.VerticalOffset ?? 0;
+
         var sw = Stopwatch.StartNew();
-        _source.Reload(Model.Query, Model.Sort);
+        bool didReset;
+        if (fullReset)
+        {
+            _source.Reload(Model.Query, Model.Sort);
+            didReset = true;
+        }
+        else
+        {
+            didReset = _source.RefreshInPlace();
+        }
         sw.Stop();
         Model.ListCount = _source.Count;
 
@@ -1045,6 +1125,12 @@ public sealed partial class MainWindow : Window
             else if (prevAnchor < _source.Count)
             {
                 SetFocusRow(prevAnchor, scrollIntoView: false, autoOpen: false);
+            }
+
+            if (didReset && scrollViewer is not null && savedScrollY > 0)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                    scrollViewer.ChangeView(null, savedScrollY, null, disableAnimation: true));
             }
         }
 

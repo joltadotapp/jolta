@@ -117,6 +117,9 @@ public sealed class AppModel : CoreListener, IDisposable
     private CancellationTokenSource? _markReadCts;
     private CancellationTokenSource? _toastCts;
     private CancellationTokenSource? _engineWaitCts;
+    private CancellationTokenSource? _listsChangedDebounceCts;
+    private int _accountsReloading;
+    private bool _accountsReloadPending;
     private (long ThreadId, long[] MessageIds)? _shownPage;
     private readonly List<long> _shownUnread = new();
     private UndoTarget? _lastUndo;
@@ -868,9 +871,7 @@ public sealed class AppModel : CoreListener, IDisposable
         switch (ev)
         {
             case CoreEvent.ListsChanged:
-                ReloadAccountsAsync();
-                BumpList(fullReset: false);
-                _ = RefreshOpenThreadAsync();
+                ScheduleListsChangedRefresh();
                 break;
             case CoreEvent.SyncStarted s:
                 SyncingAccountIds.Add(s.AccountId);
@@ -959,8 +960,48 @@ public sealed class AppModel : CoreListener, IDisposable
         }
     }
 
+    private void ScheduleListsChangedRefresh()
+    {
+        // User-initiated list mutations (archive/trash/undo) apply immediately with zero delay.
+        if (UserChangedList)
+        {
+            _listsChangedDebounceCts?.Cancel();
+            ReloadAccountsAsync();
+            BumpList(fullReset: false);
+            _ = RefreshOpenThreadAsync();
+            return;
+        }
+
+        // Coalesce rapid background sync bursts so the UI thread refreshes cleanly at most once per burst.
+        _listsChangedDebounceCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _listsChangedDebounceCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(250, cts.Token);
+                if (cts.IsCancellationRequested) return;
+                _dispatcher.TryEnqueue(() =>
+                {
+                    if (cts.IsCancellationRequested) return;
+                    ReloadAccountsAsync();
+                    BumpList(fullReset: false);
+                    _ = RefreshOpenThreadAsync();
+                });
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
     public void ReloadAccountsAsync()
     {
+        if (Interlocked.CompareExchange(ref _accountsReloading, 1, 0) != 0)
+        {
+            _accountsReloadPending = true;
+            return;
+        }
+
         _ = Task.Run(() =>
         {
             try
@@ -969,7 +1010,11 @@ public sealed class AppModel : CoreListener, IDisposable
                 var sections = Core.Sections();
                 var snoozed = Core.Snoozed();
                 var scheduled = Core.Scheduled();
-                _dispatcher.TryEnqueue(() => ApplyAccounts(accounts, sections, snoozed, scheduled));
+                _dispatcher.TryEnqueue(() =>
+                {
+                    ApplyAccounts(accounts, sections, snoozed, scheduled);
+                    FinishAccountsReload();
+                });
             }
             catch (Exception ex)
             {
@@ -977,9 +1022,20 @@ public sealed class AppModel : CoreListener, IDisposable
                 {
                     LastError = ex.Message;
                     SyncStateChanged?.Invoke();
+                    FinishAccountsReload();
                 });
             }
         });
+    }
+
+    private void FinishAccountsReload()
+    {
+        Interlocked.Exchange(ref _accountsReloading, 0);
+        if (_accountsReloadPending)
+        {
+            _accountsReloadPending = false;
+            ReloadAccountsAsync();
+        }
     }
 
     private void ApplyAccounts(AccountSection[] accounts, SectionInfo[] sections, SnoozeInfo[] snoozed, ScheduledInfo[] scheduled)
@@ -1102,6 +1158,7 @@ public sealed class AppModel : CoreListener, IDisposable
         _markReadCts?.Cancel();
         _toastCts?.Cancel();
         _engineWaitCts?.Cancel();
+        _listsChangedDebounceCts?.Cancel();
         Core.Dispose();
     }
 }
