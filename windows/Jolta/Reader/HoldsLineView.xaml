@@ -1,0 +1,97 @@
+<UserControl
+    x:Class="Jolta.Reader.HoldsLineView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Visibility="Collapsed">
+
+    <Border x:Name="CardBorder"
+            MaxWidth="720"
+            HorizontalAlignment="Left"
+            CornerRadius="8"
+            BorderThickness="1"
+            Padding="12,10">
+        <StackPanel Spacing="8">
+            <!-- Header row: swatch + title + Book (B) + Release All -->
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Border x:Name="HoldSwatch"
+                        Grid.Column="0"
+                        Width="8"
+                        Height="8"
+                        CornerRadius="2"
+                        VerticalAlignment="Center" />
+
+                <TextBlock x:Name="TitleText"
+                           Grid.Column="1"
+                           FontSize="13"
+                           FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis"
+                           MaxLines="1"
+                           VerticalAlignment="Center" />
+
+                <Button x:Name="BookButton"
+                        Grid.Column="2"
+                        Height="26"
+                        Padding="9,0,6,0"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        IsTabStop="False"
+                        Visibility="Collapsed"
+                        Click="OnBookClick"
+                        ToolTipService.ToolTip="Open the event editor at this time with the people you wrote to">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock x:Name="BookLabelText"
+                                   FontSize="12"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center" />
+                        <Border x:Name="BookKeycapBorder"
+                                CornerRadius="4"
+                                Padding="4,1"
+                                VerticalAlignment="Center">
+                            <TextBlock x:Name="BookKeycapText"
+                                       Text="B"
+                                       FontSize="10.5"
+                                       FontFamily="Cascadia Mono, Consolas"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="ReleaseAllButton"
+                        Grid.Column="3"
+                        Content="Release All"
+                        FontSize="12"
+                        FontWeight="Medium"
+                        Height="26"
+                        Padding="9,0"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        IsTabStop="False"
+                        Click="OnReleaseAllClick"
+                        ToolTipService.ToolTip="Delete every hold of this message from your calendar" />
+            </Grid>
+
+            <!-- Optional prompt line when the recipient booked or replied -->
+            <TextBlock x:Name="AskText"
+                       FontSize="12"
+                       TextWrapping="Wrap"
+                       Visibility="Collapsed" />
+
+            <!-- Held / Booked / Taken time slot chips -->
+            <ScrollViewer HorizontalScrollMode="Auto"
+                          HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollMode="Disabled"
+                          VerticalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="SlotsPanel"
+                            Orientation="Horizontal"
+                            Spacing="6" />
+            </ScrollViewer>
+        </StackPanel>
+    </Border>
+</UserControl>
