@@ -53,7 +53,7 @@ fn main() {
     engine::run(rx, cancel);
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "windows"))]
 mod engine {
     use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -95,7 +95,8 @@ mod engine {
                     let started = Instant::now();
                     // Lazy mode 2 reads Gemma 4's per-layer embeddings from disk
                     // row by row instead of loading 1.3 GB of them.
-                    let params = LlamaModelParams::default().with_n_gpu_layers(999).with_lazy_mode(2);
+                    let gpu_layers = if cfg!(all(target_os = "macos", target_arch = "aarch64")) { 999 } else { 0 };
+                    let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers).with_lazy_mode(2);
                     match LlamaModel::load_from_file(&backend, &path, &params) {
                         Ok(model) => {
                             loaded = Some(Loaded { path, ctx, model });
@@ -140,10 +141,16 @@ mod engine {
             return Err(format!("the request is too long for the model ({} tokens, {} fit)", tokens.len(), l.ctx as usize - max_tokens));
         }
         emit(json!({"event": "reading", "tokens": tokens.len()}));
-        let params = LlamaContextParams::default()
+        let mut params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(l.ctx))
             .with_n_batch(N_BATCH as u32)
             .with_n_ubatch(512);
+        if cfg!(target_os = "windows") {
+            let cores = std::thread::available_parallelism().map_or(4, |n| n.get()) as i32;
+            let gen_threads = (cores - 1).clamp(1, 8);
+            let batch_threads = cores.clamp(1, 16);
+            params = params.with_n_threads(gen_threads).with_n_threads_batch(batch_threads);
+        }
         let mut ctx = l.model.new_context(backend, params).map_err(|e| format!("no room for the model's context: {e}"))?;
         let mut batch = LlamaBatch::new(N_BATCH, 1);
         let mut pos = 0i32;
@@ -229,7 +236,7 @@ mod engine {
     }
 }
 
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "windows")))]
 mod engine {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, mpsc};
@@ -238,7 +245,7 @@ mod engine {
 
     pub fn run(rx: mpsc::Receiver<Value>, _cancel: Arc<AtomicBool>) {
         for _ in rx {
-            super::fail("local models need a Mac with Apple silicon");
+            super::fail("local models need a Mac with Apple silicon or Windows");
         }
     }
 }

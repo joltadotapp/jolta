@@ -999,7 +999,11 @@ pub async fn quick(jolta: &Jolta, a: QuickArgs) -> Result<()> {
     let (d, by_ai, dropped) = if a.ai {
         let helper = std::env::var_os("JOLTA_AI_HELPER")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::env::current_exe().unwrap_or_default().with_file_name("jolta-ai"));
+            .unwrap_or_else(|| {
+                std::env::current_exe()
+                    .unwrap_or_default()
+                    .with_file_name(format!("jolta-ai{}", std::env::consts::EXE_SUFFIX))
+            });
         let engine = ai::Ai::new(&jolta.data_dir, helper);
         // The app keeps its model loaded between requests; load it first so
         // the 5-second limit times the answer, as there.

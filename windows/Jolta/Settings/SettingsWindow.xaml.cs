@@ -126,7 +126,8 @@ public sealed partial class SettingsWindow : Window
 
     // AI page state
     private AiSettingsInfo? _aiSettings;
-    private string _aiProviderChoice = "off"; // "off" | "openai" | "anthropic" | "custom"
+    private List<LocalModelInfo> _localModels = [];
+    private string _aiProviderChoice = "off"; // "off" | "local" | "openai" | "anthropic" | "custom"
     private string _aiApiKeyDraft = "";
     private string _aiBaseUrlDraft = "";
     private string _aiModelDraft = "";
@@ -273,6 +274,11 @@ public sealed partial class SettingsWindow : Window
             ev is CoreEvent.CalendarChanged or CoreEvent.CalendarSynced or CoreEvent.AwayChanged or CoreEvent.CalendarOpFailed)
         {
             LoadCalendarData();
+            RebuildCurrentPage();
+        }
+        else if (_currentPage == "ai" && ev is CoreEvent.ModelChanged)
+        {
+            try { _localModels = _model.Core.LocalModels().ToList(); } catch { }
             RebuildCurrentPage();
         }
     }
@@ -2580,6 +2586,7 @@ public sealed partial class SettingsWindow : Window
         try
         {
             _aiSettings = _model.Core.AiSettings();
+            _localModels = _model.Core.LocalModels().ToList();
             _aiError = null;
             SyncAiDraftFromSettings();
         }
@@ -2598,6 +2605,12 @@ public sealed partial class SettingsWindow : Window
             _aiProviderChoice = "off";
             _aiBaseUrlDraft = "";
             _aiModelDraft = "";
+        }
+        else if (_aiSettings.Provider == AiProvider.Local)
+        {
+            _aiProviderChoice = "local";
+            _aiBaseUrlDraft = "";
+            _aiModelDraft = _aiSettings.LocalModel;
         }
         else if (_aiSettings.Provider == AiProvider.Anthropic)
         {
@@ -2623,16 +2636,17 @@ public sealed partial class SettingsWindow : Window
     {
         var t = _themeStore.Active;
 
-        // 1. Provider selector (Off / OpenAI / Anthropic / Custom)
+        // 1. Provider selector (Off / On this PC / OpenAI / Anthropic / Custom)
         var providerGrid = new Grid { ColumnSpacing = 8 };
-        for (int i = 0; i < 4; i++) providerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < 5; i++) providerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var providers = new (string Key, string Title, string Detail)[]
         {
             ("off", "Off", "No AI calls"),
+            ("local", "On this PC", "Private and free"),
             ("openai", "OpenAI", "Your API key"),
             ("anthropic", "Anthropic", "Your API key"),
-            ("custom", "Custom", "OpenAI-compatible"),
+            ("custom", "Custom", "Compatible API"),
         };
 
         for (int i = 0; i < providers.Length; i++)
@@ -2643,6 +2657,7 @@ public sealed partial class SettingsWindow : Window
                 p.Detail,
                 selected: _aiProviderChoice == p.Key,
                 onClick: () => PickAiProvider(p.Key));
+            card.VerticalAlignment = VerticalAlignment.Stretch;
             Grid.SetColumn(card, i);
             providerGrid.Children.Add(card);
         }
@@ -2650,6 +2665,7 @@ public sealed partial class SettingsWindow : Window
         string providerFooter = _aiProviderChoice switch
         {
             "off" => "AI is off. Jolta never sends mail to any model until you choose a provider.",
+            "local" => "Runs on this PC via jolta-ai. Nothing you read or write leaves your device.",
             "openai" => "Jolta sends only the conversation you summarize, sort, or draft directly to OpenAI under your API key.",
             "anthropic" => "Jolta sends only the conversation you summarize, sort, or draft directly to Anthropic under your API key.",
             _ => "Connect an OpenAI-compatible endpoint such as Ollama, LM Studio, or an internal proxy.",
@@ -2657,8 +2673,150 @@ public sealed partial class SettingsWindow : Window
 
         PageContainer.Children.Add(MakeSection("Provider", [MakeBlock(providerGrid)], footer: providerFooter));
 
-        // 2. Provider credentials & model configuration
-        if (_aiProviderChoice != "off" && _aiSettings is not null)
+        // 2a. Local Gemma 4 models section ("On this PC")
+        if (_aiProviderChoice == "local" && _aiSettings is not null)
+        {
+            var modelRows = new List<UIElement>();
+            for (int idx = 0; idx < _localModels.Count; idx++)
+            {
+                var m = _localModels[idx];
+                bool chosen = string.Equals(_aiSettings.LocalModel, m.Id, StringComparison.OrdinalIgnoreCase)
+                    || (string.IsNullOrEmpty(_aiSettings.LocalModel) && idx == 0);
+
+                var rowGrid = new Grid { ColumnSpacing = 12 };
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var radioBtn = new Button
+                {
+                    Content = new TextBlock
+                    {
+                        Text = chosen ? "\uECCB" : "\uECCA",
+                        FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                        FontSize = 15,
+                        Foreground = chosen ? t.AccentBrush : t.Text3Brush,
+                    },
+                    Background = t.TransparentBrush,
+                    BorderThickness = new Thickness(0),
+                    Padding = new Thickness(2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    UseSystemFocusVisuals = false,
+                    IsTabStop = false,
+                };
+                string modelId = m.Id;
+                radioBtn.Click += (_, _) => SelectLocalModel(modelId);
+                Grid.SetColumn(radioBtn, 0);
+                rowGrid.Children.Add(radioBtn);
+
+                var infoStack = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                titleRow.Children.Add(new TextBlock
+                {
+                    Text = m.Name,
+                    FontSize = 13,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = t.TextBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                if (idx == 0)
+                {
+                    titleRow.Children.Add(new Border
+                    {
+                        Background = t.FocusFillBrush,
+                        CornerRadius = new CornerRadius(9),
+                        Padding = new Thickness(7, 1, 7, 1),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = new TextBlock
+                        {
+                            Text = "Recommended",
+                            FontSize = 10.5,
+                            FontWeight = FontWeights.Medium,
+                            Foreground = t.Text2Brush,
+                        },
+                    });
+                }
+                infoStack.Children.Add(titleRow);
+
+                infoStack.Children.Add(new TextBlock
+                {
+                    Text = m.Detail,
+                    FontSize = 12,
+                    Foreground = t.Text2Brush,
+                    TextWrapping = TextWrapping.WrapWholeWords,
+                });
+
+                bool isErrorState = m.State is ModelState.Failed;
+                infoStack.Children.Add(new TextBlock
+                {
+                    Text = FormatLocalModelState(m),
+                    FontSize = 11.5,
+                    FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                    Foreground = isErrorState ? t.DangerTextBrush : t.Text3Brush,
+                    TextWrapping = TextWrapping.WrapWholeWords,
+                });
+
+                if (m.State is ModelState.Downloading dl && m.Size > 0)
+                {
+                    var progress = new ProgressBar
+                    {
+                        Minimum = 0,
+                        Maximum = m.Size,
+                        Value = Math.Min(dl.Done, m.Size),
+                        MaxWidth = 340,
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        Margin = new Thickness(0, 4, 0, 0),
+                    };
+                    infoStack.Children.Add(progress);
+                }
+
+                Grid.SetColumn(infoStack, 1);
+                rowGrid.Children.Add(infoStack);
+
+                var actionPanel = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 6,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                switch (m.State)
+                {
+                    case ModelState.NotDownloaded:
+                    case ModelState.Failed:
+                        actionPanel.Children.Add(MakePrimaryButton("Download", () => StartLocalModelDownload(modelId)));
+                        break;
+                    case ModelState.Paused:
+                        actionPanel.Children.Add(MakePrimaryButton("Resume", () => StartLocalModelDownload(modelId)));
+                        actionPanel.Children.Add(MakeSmallButton("Cancel", () => RemoveLocalModel(modelId)));
+                        break;
+                    case ModelState.Downloading:
+                        actionPanel.Children.Add(MakeSmallButton("Pause", () => PauseLocalModelDownload(modelId)));
+                        break;
+                    case ModelState.Verifying:
+                        actionPanel.Children.Add(new ProgressRing { Width = 18, Height = 18, IsActive = true });
+                        break;
+                    case ModelState.Ready:
+                        actionPanel.Children.Add(MakeSmallButton("Remove", () => RemoveLocalModel(modelId)));
+                        break;
+                }
+                Grid.SetColumn(actionPanel, 2);
+                rowGrid.Children.Add(actionPanel);
+
+                modelRows.Add(MakeBlock(rowGrid));
+            }
+
+            if (!string.IsNullOrEmpty(_aiError))
+            {
+                modelRows.Add(MakeMessageBlock(_aiError, isError: true));
+            }
+
+            PageContainer.Children.Add(MakeSection(
+                "Model on this PC",
+                modelRows,
+                footer: "Models download from Hugging Face and are SHA-256 verified before first use. A model stays loaded for 5 minutes after last use, then frees its memory."));
+        }
+        // 2b. Remote provider credentials & model configuration
+        else if (_aiProviderChoice != "off" && _aiSettings is not null)
         {
             var coreProvider = _aiProviderChoice == "anthropic" ? AiProvider.Anthropic : AiProvider.OpenAi;
             bool keySaved = coreProvider == AiProvider.Anthropic ? _aiSettings.AnthropicKeySaved : _aiSettings.OpenaiKeySaved;
@@ -2781,6 +2939,20 @@ public sealed partial class SettingsWindow : Window
                 _aiError = ex.Message;
             }
         }
+        else if (choice == "local")
+        {
+            try
+            {
+                var updated = _aiSettings with { Provider = AiProvider.Local, SortMail = null };
+                _model.Core.SetAiSettings(updated);
+                _aiSettings = _model.Core.AiSettings();
+                _localModels = _model.Core.LocalModels().ToList();
+            }
+            catch (Exception ex)
+            {
+                _aiError = ex.Message;
+            }
+        }
         else if (choice == "openai")
         {
             _aiBaseUrlDraft = "";
@@ -2798,6 +2970,108 @@ public sealed partial class SettingsWindow : Window
         }
 
         RebuildCurrentPage();
+    }
+
+    private void SelectLocalModel(string modelId)
+    {
+        if (_aiSettings is null) return;
+        try
+        {
+            var updated = _aiSettings with { Provider = AiProvider.Local, LocalModel = modelId };
+            _model.Core.SetAiSettings(updated);
+            _aiSettings = _model.Core.AiSettings();
+            _aiError = null;
+        }
+        catch (Exception ex)
+        {
+            _aiError = ex.Message;
+        }
+        RebuildCurrentPage();
+    }
+
+    private void StartLocalModelDownload(string modelId)
+    {
+        try
+        {
+            if (_aiSettings is not null)
+            {
+                var updated = _aiSettings with { Provider = AiProvider.Local, LocalModel = modelId };
+                _model.Core.SetAiSettings(updated);
+                _aiSettings = _model.Core.AiSettings();
+            }
+            _model.Core.DownloadModel(modelId);
+            _localModels = _model.Core.LocalModels().ToList();
+            _aiError = null;
+        }
+        catch (Exception ex)
+        {
+            _aiError = ex.Message;
+        }
+        RebuildCurrentPage();
+    }
+
+    private void PauseLocalModelDownload(string modelId)
+    {
+        try
+        {
+            _model.Core.PauseDownload(modelId);
+            _localModels = _model.Core.LocalModels().ToList();
+            _aiError = null;
+        }
+        catch (Exception ex)
+        {
+            _aiError = ex.Message;
+        }
+        RebuildCurrentPage();
+    }
+
+    private void RemoveLocalModel(string modelId)
+    {
+        try
+        {
+            _model.Core.RemoveModel(modelId);
+            _localModels = _model.Core.LocalModels().ToList();
+            _aiError = null;
+        }
+        catch (Exception ex)
+        {
+            _aiError = ex.Message;
+        }
+        RebuildCurrentPage();
+    }
+
+    private static string FormatLocalModelState(LocalModelInfo m)
+    {
+        string size = FormatByteCount(m.Size);
+        return m.State switch
+        {
+            ModelState.NotDownloaded => $"{size} download · uses about {m.Memory} RAM while running",
+            ModelState.Paused p => $"Paused at {FormatByteCount(p.Done)} of {size}",
+            ModelState.Downloading d when d.BytesPerSecond > 0 =>
+                $"{FormatByteCount(d.Done)} of {size} · {FormatByteCount((ulong)d.BytesPerSecond)}/s · {FormatDurationSeconds((m.Size > d.Done ? m.Size - d.Done : 0) / d.BytesPerSecond)}",
+            ModelState.Downloading d => $"Downloading {FormatByteCount(d.Done)} of {size}…",
+            ModelState.Verifying => "Verifying SHA-256 checksum…",
+            ModelState.Ready => $"Downloaded · {size} on disk",
+            ModelState.Failed f => f.Message,
+            _ => size,
+        };
+    }
+
+    private static string FormatByteCount(ulong bytes)
+    {
+        if (bytes >= 1_000_000_000UL) return $"{bytes / 1_000_000_000.0:0.0} GB";
+        if (bytes >= 1_000_000UL) return $"{bytes / 1_000_000.0:0.0} MB";
+        if (bytes >= 1_000UL) return $"{bytes / 1_000.0:0.0} KB";
+        return $"{bytes} B";
+    }
+
+    private static string FormatDurationSeconds(double seconds)
+    {
+        int s = Math.Max(1, (int)Math.Ceiling(seconds));
+        if (s < 60) return $"{s}s left";
+        int m = s / 60;
+        if (m < 60) return $"{m}m {s % 60}s left";
+        return $"{m / 60}h {m % 60}m left";
     }
 
     private void SaveAiSettings()

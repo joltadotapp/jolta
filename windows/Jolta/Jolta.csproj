@@ -25,4 +25,10 @@
   <ItemGroup>
     <ProjectReference Include="..\JoltaFFI\JoltaFFI.csproj" />
   </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\Helpers\jolta-ai.exe')">
+    <Content Include="..\Helpers\jolta-ai.exe" Link="jolta-ai.exe">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
 </Project>

@@ -130,11 +130,17 @@ impl Local {
     }
 
     fn spawn(&self) -> Result<Helper> {
-        let mut child = Command::new(&self.path)
-            .stdin(Stdio::piped())
+        let mut cmd = Command::new(&self.path);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            // CREATE_NO_WINDOW: keep the helper silent when spawned from the GUI app.
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| Error::Other(format!("The local model's helper ({}) didn't start: {e}", self.path.display())))?;
         let stdin = child.stdin.take().ok_or_else(|| Error::Other("no stdin for jolta-ai".into()))?;
