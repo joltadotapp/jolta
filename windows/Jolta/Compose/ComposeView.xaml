@@ -1,0 +1,451 @@
+<UserControl
+    x:Class="Jolta.Compose.ComposeView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Visibility="Collapsed">
+
+    <Grid x:Name="ComposeRootGrid">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Compose top header -->
+        <Grid x:Name="HeaderBar" Grid.Row="0" Height="44" Padding="24,0,18,0" BorderThickness="0,0,0,1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock x:Name="HeaderTitleText"
+                       Text="New message"
+                       FontSize="14"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" />
+
+            <TextBlock x:Name="DraftStatusText"
+                       Grid.Column="1"
+                       FontSize="11.5"
+                       FontFamily="Cascadia Mono, Consolas"
+                       VerticalAlignment="Center"
+                       Margin="12,0,0,0"
+                       Visibility="Collapsed" />
+        </Grid>
+
+        <!-- Header fields: From, To, Cc/Bcc, Subject, Schedule & Reminder strips -->
+        <StackPanel x:Name="FieldsPanel" Grid.Row="1" Padding="24,0,20,0">
+            <!-- From -->
+            <Grid x:Name="FromRow" Height="38" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="56" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="FromLabel" Text="From" FontSize="12.5" VerticalAlignment="Center" />
+                <ComboBox x:Name="FromComboBox"
+                          Grid.Column="1"
+                          VerticalAlignment="Center"
+                          HorizontalAlignment="Left"
+                          MinWidth="240"
+                          Height="28"
+                          FontSize="12.5"
+                          Padding="8,2,8,2"
+                          CornerRadius="5"
+                          BorderThickness="1"
+                          SelectionChanged="OnFromSelectionChanged" />
+            </Grid>
+
+            <!-- To -->
+            <Grid x:Name="ToRow" Height="38" BorderThickness="0,0,0,1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="56" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="ToLabel" Text="To" FontSize="12.5" VerticalAlignment="Center" />
+                <TextBox x:Name="ToBox"
+                         Grid.Column="1"
+                         PlaceholderText="Recipients (comma-separated)"
+                         FontSize="13"
+                         BorderThickness="0"
+                         Padding="0,6"
+                         VerticalAlignment="Center"
+                         TextChanged="OnRecipientTextChanged"
+                         GotFocus="OnRecipientGotFocus"
+                         LostFocus="OnRecipientLostFocus" />
+                <Button x:Name="CcBccToggleButton"
+                        Grid.Column="2"
+                        Content="Cc Bcc"
+                        FontSize="11.5"
+                        Height="24"
+                        Padding="8,0"
+                        CornerRadius="4"
+                        BorderThickness="0"
+                        VerticalAlignment="Center"
+                        IsTabStop="False"
+                        Click="OnShowCcBccClick" />
+            </Grid>
+
+            <!-- Cc (collapsible) -->
+            <Grid x:Name="CcRow" Height="38" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="56" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="CcLabel" Text="Cc" FontSize="12.5" VerticalAlignment="Center" />
+                <TextBox x:Name="CcBox"
+                         Grid.Column="1"
+                         PlaceholderText="Cc"
+                         FontSize="13"
+                         BorderThickness="0"
+                         Padding="0,6"
+                         VerticalAlignment="Center"
+                         TextChanged="OnRecipientTextChanged"
+                         GotFocus="OnRecipientGotFocus"
+                         LostFocus="OnRecipientLostFocus" />
+            </Grid>
+
+            <!-- Bcc (collapsible) -->
+            <Grid x:Name="BccRow" Height="38" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="56" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="BccLabel" Text="Bcc" FontSize="12.5" VerticalAlignment="Center" />
+                <TextBox x:Name="BccBox"
+                         Grid.Column="1"
+                         PlaceholderText="Bcc"
+                         FontSize="13"
+                         BorderThickness="0"
+                         Padding="0,6"
+                         VerticalAlignment="Center"
+                         TextChanged="OnRecipientTextChanged"
+                         GotFocus="OnRecipientGotFocus"
+                         LostFocus="OnRecipientLostFocus" />
+            </Grid>
+
+            <!-- Subject -->
+            <Grid x:Name="SubjectRow" Height="38" BorderThickness="0,0,0,1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="56" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="SubjectLabel" Text="Subject" FontSize="12.5" VerticalAlignment="Center" />
+                <TextBox x:Name="SubjectBox"
+                         Grid.Column="1"
+                         PlaceholderText="Subject"
+                         FontSize="13"
+                         BorderThickness="0"
+                         Padding="0,6"
+                         VerticalAlignment="Center"
+                         TextChanged="OnSubjectTextChanged"
+                         GotFocus="OnSubjectGotFocus"
+                         LostFocus="OnSubjectLostFocus" />
+            </Grid>
+
+            <!-- Existing Schedule strip (when editing a scheduled message) -->
+            <Grid x:Name="ScheduleBanner" Height="34" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="&#xE823;"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                               FontSize="12"
+                               VerticalAlignment="Center"
+                               x:Name="ScheduleBannerIcon" />
+                    <TextBlock x:Name="ScheduleBannerText" FontSize="12.5" VerticalAlignment="Center" />
+                    <Button x:Name="ClearScheduleButton"
+                            Content="×"
+                            FontSize="12"
+                            Width="22"
+                            Height="22"
+                            Padding="0"
+                            CornerRadius="4"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            ToolTipService.ToolTip="Keep as draft instead of sending on schedule"
+                            Click="OnClearScheduleClick" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Active Reminder strip -->
+            <Grid x:Name="ReminderBanner" Height="34" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="&#xEA8F;"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                               FontSize="12"
+                               VerticalAlignment="Center"
+                               x:Name="ReminderBannerIcon" />
+                    <TextBlock x:Name="ReminderBannerText" FontSize="12.5" VerticalAlignment="Center" />
+                    <Button x:Name="ClearReminderButton"
+                            Content="×"
+                            FontSize="12"
+                            Width="22"
+                            Height="22"
+                            Padding="0"
+                            CornerRadius="4"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            ToolTipService.ToolTip="Remove follow-up reminder"
+                            Click="OnClearReminderClick" />
+                </StackPanel>
+            </Grid>
+        </StackPanel>
+
+        <!-- Formatting, Snippets & Attachment toolbar -->
+        <Grid x:Name="FormatToolbar" Grid.Row="2" Height="36" Padding="18,0,18,0" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                <Button x:Name="BoldButton"
+                        Content="B"
+                        FontSize="12.5"
+                        FontWeight="Bold"
+                        Width="28"
+                        Height="26"
+                        Padding="0"
+                        CornerRadius="5"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        AllowFocusOnInteraction="False"
+                        ToolTipService.ToolTip="Bold (Ctrl+B)"
+                        Click="OnBoldClick" />
+                <Button x:Name="ItalicButton"
+                        Content="I"
+                        FontSize="12.5"
+                        FontStyle="Italic"
+                        Width="28"
+                        Height="26"
+                        Padding="0"
+                        CornerRadius="5"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        AllowFocusOnInteraction="False"
+                        ToolTipService.ToolTip="Italic (Ctrl+I)"
+                        Click="OnItalicClick" />
+                <Button x:Name="QuoteButton"
+                        FontSize="12"
+                        Width="28"
+                        Height="26"
+                        Padding="0"
+                        CornerRadius="5"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        AllowFocusOnInteraction="False"
+                        ToolTipService.ToolTip="Quote"
+                        Click="OnQuoteClick">
+                    <TextBlock Text="&#xE9AA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                </Button>
+                <Button x:Name="BulletButton"
+                        FontSize="12"
+                        Width="28"
+                        Height="26"
+                        Padding="0"
+                        CornerRadius="5"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        AllowFocusOnInteraction="False"
+                        ToolTipService.ToolTip="Bullet list (Ctrl+Shift+8)"
+                        Click="OnBulletListClick">
+                    <TextBlock Text="&#xE8FD;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                </Button>
+
+                <Border x:Name="ToolbarDivider1" Width="1" Height="16" Margin="6,0" />
+
+                <Button x:Name="SnippetButton"
+                        Height="26"
+                        Padding="8,0"
+                        CornerRadius="5"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        AllowFocusOnInteraction="False"
+                        ToolTipService.ToolTip="Insert snippet">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE8D2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" VerticalAlignment="Center" />
+                        <TextBlock Text="Snippet" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="SnippetMenuFlyout" Opening="OnSnippetFlyoutOpening" Closed="OnFlyoutClosed" />
+                    </Button.Flyout>
+                </Button>
+
+                <Button x:Name="AttachButton"
+                        Height="26"
+                        Padding="8,0"
+                        CornerRadius="5"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        AllowFocusOnInteraction="False"
+                        ToolTipService.ToolTip="Attach file (Ctrl+Shift+A)"
+                        Click="OnAttachClick">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE723;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" VerticalAlignment="Center" />
+                        <TextBlock Text="Attach" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Attachment chip strip -->
+        <ScrollViewer x:Name="AttachmentStrip"
+                      Grid.Row="3"
+                      Visibility="Collapsed"
+                      HorizontalScrollMode="Auto"
+                      HorizontalScrollBarVisibility="Auto"
+                      VerticalScrollMode="Disabled"
+                      Padding="24,10,20,2">
+            <StackPanel x:Name="AttachmentChipsPanel" Orientation="Horizontal" Spacing="8" />
+        </ScrollViewer>
+
+        <!-- Inline Send error banner -->
+        <Border x:Name="ErrorBanner"
+                Grid.Row="4"
+                Visibility="Collapsed"
+                Margin="24,10,20,0"
+                Padding="12,8"
+                CornerRadius="6"
+                BorderThickness="1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="ErrorBannerText"
+                           FontSize="12.5"
+                           TextWrapping="WrapWholeWords"
+                           IsTextSelectionEnabled="True"
+                           VerticalAlignment="Center" />
+                <Button x:Name="DismissErrorButton"
+                        Grid.Column="1"
+                        Content="×"
+                        FontSize="12"
+                        Width="22"
+                        Height="22"
+                        Padding="0"
+                        Margin="8,0,0,0"
+                        CornerRadius="4"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        Click="OnDismissErrorClick" />
+            </Grid>
+        </Border>
+
+        <!-- Message body editor -->
+        <TextBox x:Name="BodyTextBox"
+                 Grid.Row="5"
+                 AcceptsReturn="True"
+                 TextWrapping="Wrap"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 BorderThickness="0"
+                 FontSize="13.5"
+                 Padding="24,14,24,20"
+                 PlaceholderText="Write your message…"
+                 HorizontalAlignment="Stretch"
+                 VerticalAlignment="Stretch"
+                 TextChanged="OnBodyTextChanged" />
+
+        <!-- Bottom action bar -->
+        <Grid x:Name="ActionBar" Grid.Row="6" Padding="20,10,20,10" BorderThickness="0,1,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left: Send, Send Later, Remind if no reply -->
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button x:Name="SendButton"
+                        Height="30"
+                        Padding="14,0"
+                        CornerRadius="6"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        ToolTipService.ToolTip="Send (Ctrl+Enter)"
+                        Click="OnSendClick">
+                    <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                        <TextBlock x:Name="SendButtonLabel" Text="Send" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock x:Name="SendButtonShortcut" Text="Ctrl+Enter" FontSize="10.5" FontFamily="Cascadia Mono, Consolas" Opacity="0.82" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="SendLaterButton"
+                        Height="30"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        IsTabStop="False"
+                        ToolTipService.ToolTip="Schedule send">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE823;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" VerticalAlignment="Center" />
+                        <TextBlock Text="Send Later" FontSize="12" VerticalAlignment="Center" />
+                        <TextBlock Text="▾" FontSize="10" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="SendLaterFlyout" Opening="OnSendLaterFlyoutOpening" Closed="OnFlyoutClosed" />
+                    </Button.Flyout>
+                </Button>
+
+                <Button x:Name="RemindButton"
+                        Height="30"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        IsTabStop="False"
+                        ToolTipService.ToolTip="Remind me if no reply">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Text="&#xEA8F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" VerticalAlignment="Center" />
+                        <TextBlock x:Name="RemindButtonText" Text="Remind" FontSize="12" VerticalAlignment="Center" />
+                        <TextBlock Text="▾" FontSize="10" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="RemindFlyout" Opening="OnRemindFlyoutOpening" Closed="OnFlyoutClosed" />
+                    </Button.Flyout>
+                </Button>
+            </StackPanel>
+
+            <!-- Right: Save & Close, Discard -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button x:Name="SaveCloseButton"
+                        Content="Save &amp; Close (Esc)"
+                        FontSize="12"
+                        Height="30"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        IsTabStop="False"
+                        ToolTipService.ToolTip="Save draft and close (Esc)"
+                        Click="OnSaveCloseClick" />
+
+                <Button x:Name="DiscardButton"
+                        Height="30"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        IsTabStop="False"
+                        ToolTipService.ToolTip="Discard draft"
+                        Click="OnDiscardClick">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE74D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" VerticalAlignment="Center" />
+                        <TextBlock Text="Discard" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- In-pane floating recipient autocomplete dropdown (positioned below active To/Cc/Bcc field) -->
+        <Border x:Name="SuggestionsOverlay"
+                Grid.Row="0"
+                Grid.RowSpan="7"
+                Visibility="Collapsed"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                Width="380"
+                CornerRadius="7"
+                BorderThickness="1"
+                Padding="4">
+            <StackPanel x:Name="SuggestionsListPanel" Spacing="1" />
+        </Border>
+    </Grid>
+</UserControl>
