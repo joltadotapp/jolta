@@ -1,0 +1,103 @@
+<UserControl
+    x:Class="Jolta.Calendar.DayPanelView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Width="300">
+
+    <Grid x:Name="RootGrid" BorderThickness="1,0,0,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="28" />
+        </Grid.RowDefinitions>
+
+        <!-- Header + Up Next Meeting Card -->
+        <StackPanel x:Name="HeaderPanel" Grid.Row="0" Padding="14,12,14,12" Spacing="10" BorderThickness="0,0,0,1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="TodayTitleText"
+                           Grid.Column="0"
+                           Text="Today"
+                           FontSize="14.5"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center" />
+                <TextBlock x:Name="TodayDateText"
+                           Grid.Column="1"
+                           FontSize="12"
+                           VerticalAlignment="Center" />
+            </Grid>
+
+            <!-- Up Next Card -->
+            <Border x:Name="UpNextCard"
+                    Visibility="Collapsed"
+                    CornerRadius="6"
+                    BorderThickness="1"
+                    Padding="10,9">
+                <StackPanel Spacing="5">
+                    <TextBlock x:Name="UpNextLabelText"
+                               FontSize="10.5"
+                               FontWeight="SemiBold"
+                               CharacterSpacing="30" />
+                    <TextBlock x:Name="UpNextTitleText"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               TextWrapping="WrapWholeWords"
+                               MaxLines="2"
+                               TextTrimming="CharacterEllipsis" />
+                    <Grid Margin="0,2,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="UpNextDetailText"
+                                   Grid.Column="0"
+                                   FontSize="11.5"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center" />
+                        <Button x:Name="UpNextJoinButton"
+                                Grid.Column="1"
+                                Content="Join"
+                                FontSize="11.5"
+                                FontWeight="SemiBold"
+                                Height="24"
+                                Padding="10,0"
+                                CornerRadius="5"
+                                BorderThickness="1"
+                                IsTabStop="False"
+                                Visibility="Collapsed"
+                                Click="OnUpNextJoinClick" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+
+        <!-- All-Day Strip -->
+        <StackPanel x:Name="AllDayContainer"
+                    Grid.Row="1"
+                    Visibility="Collapsed"
+                    Padding="12,8,12,8"
+                    Spacing="4"
+                    BorderThickness="0,0,0,1" />
+
+        <!-- Today's Events Schedule List -->
+        <ScrollViewer Grid.Row="2"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Padding="10,8,10,12">
+            <StackPanel x:Name="EventsListPanel" Spacing="4" />
+        </ScrollViewer>
+
+        <!-- Footer Key Hints -->
+        <Grid x:Name="FooterGrid" Grid.Row="3" Padding="14,0" BorderThickness="0,1,0,0">
+            <TextBlock x:Name="FooterHintText"
+                       Text="Shift+C panel  ·  Ctrl+2 calendar"
+                       FontSize="10.5"
+                       FontFamily="Cascadia Mono, Consolas"
+                       VerticalAlignment="Center" />
+        </Grid>
+    </Grid>
+</UserControl>
