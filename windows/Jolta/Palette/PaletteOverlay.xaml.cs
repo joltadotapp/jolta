@@ -617,7 +617,19 @@ public sealed partial class PaletteOverlay : UserControl
             }
         }
 
-        // List, theme, window, sync, help
+        // List, scheduling, AI, theme, window, sync, help
+        items.Add(new PaletteItem("summarize", "Summarize Conversation", "\uE945", () => run(MailCommand.Summarize), Keys: "Ctrl+J", SearchAliases: "AI Summary"));
+        items.Add(new PaletteItem("find-time", "Find a Time…", "\uE787", () => run(MailCommand.FindTime), SearchAliases: "Availability Schedule Meeting"));
+        items.Add(new PaletteItem("book-hold", "Book Held Time", "\uE787", () => run(MailCommand.BookHold), Keys: "B", SearchAliases: "Holds Calendar"));
+        items.Add(new PaletteItem("quick-create", "Quick Create Event…", "\uE710", () => run(MailCommand.QuickCreate), Keys: "Q", SearchAliases: "New Meeting Calendar"));
+        items.Add(new PaletteItem("go-to-date", "Go to Date…", "\uE787", () => run(MailCommand.GoToDate), Keys: "G", SearchAliases: "Jump Date Calendar"));
+        items.Add(new PaletteItem("out-of-office", "Out of Office…", "\uE708", () => run(MailCommand.OutOfOffice), SearchAliases: "Away Vacation Auto Reply"));
+        items.Add(new PaletteItem("focus-time", "Focus Time…", "\uE708", () => run(MailCommand.FocusTime), SearchAliases: "Block Focus Calendar"));
+        items.Add(new PaletteItem("toggle-day-panel", "Toggle Today Panel", "\uE787", () => run(MailCommand.ToggleDayPanel), Keys: "Shift+C", SearchAliases: "Today Calendar Sidebar"));
+        items.Add(new PaletteItem("mode-mail", "Switch to Mail", "\uE715", () => run(MailCommand.ModeMail), Keys: "Ctrl+1"));
+        items.Add(new PaletteItem("mode-calendar", "Switch to Calendar", "\uE787", () => run(MailCommand.ModeCalendar), Keys: "Ctrl+2"));
+        items.Add(new PaletteItem("open-settings", "Open Settings", "\uE713", () => run(MailCommand.OpenSettings), Keys: "Ctrl+,", SearchAliases: "Preferences"));
+        items.Add(new PaletteItem("calendar-settings", "Calendar Settings", "\uE787", () => model.RequestSettings("calendar"), SearchAliases: "Working Hours Subscriptions Zoom"));
         items.Add(new PaletteItem("mark-all-read", "Mark All as Read", "\uE8C3", () => model.MarkAllRead(), Detail: model.Source.Title));
         items.Add(new PaletteItem("switch-theme", "Switch Theme…", "\uE790", () => Open("themes"), SearchAliases: "Change Theme Palette Appearance", KeepsOpen: true));
         items.Add(new PaletteItem("toggle-theme", "Toggle Dark/Light", "\uE793", () => run(MailCommand.ToggleTheme), Keys: "Ctrl+Shift+T", SearchAliases: "Dark Light Mode"));

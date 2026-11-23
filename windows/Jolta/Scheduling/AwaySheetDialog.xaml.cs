@@ -61,7 +61,9 @@ public sealed partial class AwaySheetDialog : ContentDialog
         _initialAccountId = accountId;
         _onOpenCalendarSettings = onOpenCalendarSettings;
 
+        _suppressEvents = true;
         InitializeComponent();
+        _suppressEvents = false;
 
         AudienceCombo.Items.Add(new AudienceOption(AwayAudience.Everyone, "Everyone gets the reply"));
         AudienceCombo.Items.Add(new AudienceOption(AwayAudience.Contacts, "Only your contacts"));

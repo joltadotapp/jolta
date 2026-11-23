@@ -341,6 +341,20 @@ public sealed class ThemeStore
         }
     }
 
+    public void ApplySavedPrefs(ThemeModePreference pref, string darkId, string lightId, ReadingSize textSize)
+    {
+        var opts = LaunchOptions.Current;
+        if (!opts.StartLight && !opts.StartDark)
+        {
+            Preference = pref;
+        }
+        DarkPalette = _palettes.FirstOrDefault(p => p.IsDark && p.Id == darkId) ?? GraphiteTheme.Dark;
+        LightPalette = _palettes.FirstOrDefault(p => !p.IsDark && p.Id == lightId) ?? GraphiteTheme.Light;
+        TextSize = textSize;
+        PreviewPalette = null;
+        Changed?.Invoke();
+    }
+
     public bool IsSystemDark
     {
         get

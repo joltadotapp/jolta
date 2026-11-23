@@ -105,7 +105,9 @@ public sealed partial class FindTimeOverlay : UserControl
 
     public FindTimeOverlay()
     {
+        _suppressToggles = true;
         InitializeComponent();
+        _suppressToggles = false;
     }
 
     public void Initialize(AppModel model, ThemeStore themeStore, Action onClosed)
@@ -1712,7 +1714,7 @@ public sealed partial class FindTimeOverlay : UserControl
 
     private void OnTheirHoursToggled(object sender, RoutedEventArgs e)
     {
-        if (_suppressToggles) return;
+        if (_suppressToggles || !_isOpen) return;
         _theirHours = TheirHoursToggle.IsOn;
         Suggest();
         RenderAll();
@@ -1720,7 +1722,7 @@ public sealed partial class FindTimeOverlay : UserControl
 
     private void OnHoldToggled(object sender, RoutedEventArgs e)
     {
-        if (_suppressToggles) return;
+        if (_suppressToggles || !_isOpen) return;
         if (HoldToggle.IsOn != _holding)
         {
             ToggleHolding();

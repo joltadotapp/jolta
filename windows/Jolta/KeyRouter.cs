@@ -45,6 +45,12 @@ public enum MailCommand
     ModeCalendar,
     ToggleDayPanel,
     OpenSettings,
+    BookHold,
+    FindTime,
+    QuickCreate,
+    GoToDate,
+    OutOfOffice,
+    FocusTime,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -204,6 +210,7 @@ public sealed class KeyRouter
             VirtualKey.A when !shift => MailCommand.ReplyAll,
             VirtualKey.F when !shift => MailCommand.Forward,
             VirtualKey.D when !shift => MailCommand.SaveAttachments,
+            VirtualKey.B when !shift => MailCommand.BookHold,
             _ => null,
         };
 

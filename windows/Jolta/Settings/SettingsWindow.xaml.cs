@@ -387,6 +387,7 @@ public sealed partial class SettingsWindow : Window
                 IsTabStop = false,
             };
 
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(rowBtn, item.Title);
             string targetId = item.Id;
             rowBtn.Click += (_, _) => SelectPage(targetId);
             NavStack.Children.Add(rowBtn);

@@ -7,9 +7,12 @@
     xmlns:accounts="using:Jolta.Accounts"
     xmlns:compose="using:Jolta.Compose"
     xmlns:calendar="using:Jolta.Calendar"
+    xmlns:state="using:Jolta.State"
+    xmlns:reader="using:Jolta.Reader"
+    xmlns:scheduling="using:Jolta.Scheduling"
     Title="Jolta">
 
-    <Grid x:Name="RootGrid" PreviewKeyDown="OnRootPreviewKeyDown">
+    <Grid x:Name="RootGrid" PreviewKeyDown="OnRootPreviewKeyDown" SizeChanged="OnRootSizeChanged">
         <Grid.RowDefinitions>
             <RowDefinition Height="38" />
             <RowDefinition Height="*" />
@@ -43,7 +46,7 @@
 
             <Grid Grid.Column="1" VerticalAlignment="Center" MaxWidth="460" HorizontalAlignment="Left" Width="360">
                 <TextBox x:Name="SearchBox"
-                         PlaceholderText="Search mail (press /)"
+                         PlaceholderText="Search mail (press /, Ctrl+J for AI)"
                          IsTabStop="False"
                          FontSize="12.5"
                          Height="26"
@@ -73,14 +76,14 @@
 
         <!-- Main Workspace Container (Mail Mode / Calendar Mode / Welcome Screen) -->
         <Grid Grid.Row="1">
-            <!-- Mail Workspace: Sidebar | List | Reader/Compose | Optional Today Day Panel -->
+            <!-- Mail Workspace: Sidebar | List | Resizer | Reader/Compose | Optional Today Day Panel -->
             <Grid x:Name="MailWorkspaceGrid">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="SidebarCol" Width="212" />
                     <ColumnDefinition x:Name="Divider1Col" Width="1" />
-                    <ColumnDefinition Width="468" />
-                    <ColumnDefinition Width="1" />
-                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition x:Name="ListCol" Width="468" />
+                    <ColumnDefinition x:Name="Divider2Col" Width="5" />
+                    <ColumnDefinition x:Name="ReaderCol" Width="*" />
                     <ColumnDefinition x:Name="DayPanelDividerCol" Width="0" />
                     <ColumnDefinition x:Name="DayPanelCol" Width="0" />
                 </Grid.ColumnDefinitions>
@@ -122,10 +125,11 @@
 
                 <Border x:Name="Divider1" Grid.Column="1" />
 
-                <!-- List column: Header + Section/Scope Strip + Virtualized ListView + Toast -->
+                <!-- List column: Header + Section/Scope Strip + Away Strip + Virtualized ListView + Toast -->
                 <Grid x:Name="ListPaneGrid" Grid.Column="2">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="44" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
@@ -171,8 +175,11 @@
                                    VerticalAlignment="Center" Margin="8,0,0,0" />
                     </Grid>
 
+                    <!-- Active Out-of-Office banner strip -->
+                    <state:AwayStripView x:Name="AwayStripControl" Grid.Row="2" />
+
                     <!-- Virtualized message list + empty overlay + floating toast -->
-                    <Grid Grid.Row="2">
+                    <Grid Grid.Row="3">
                         <ListView x:Name="ThreadListView"
                                   SelectionMode="Single"
                                   IsItemClickEnabled="True"
@@ -235,15 +242,15 @@
 
                                         <!-- Sender + thread message count -->
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="2,0,8,0">
-                                            <TextBlock Text="{x:Bind SenderDisplay}"
+                                            <TextBlock Text="{x:Bind SenderDisplay, Mode=OneWay}"
                                                        Foreground="{x:Bind PrimaryBrush, Mode=OneWay}"
-                                                       FontWeight="{x:Bind RowWeight}"
+                                                       FontWeight="{x:Bind RowWeight, Mode=OneWay}"
                                                        FontSize="12.5"
                                                        TextTrimming="CharacterEllipsis"
                                                        MaxWidth="96" />
-                                            <TextBlock Text="{x:Bind CountDisplay}"
+                                            <TextBlock Text="{x:Bind CountDisplay, Mode=OneWay}"
                                                        Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
-                                                       Visibility="{x:Bind CountVisibility}"
+                                                       Visibility="{x:Bind CountVisibility, Mode=OneWay}"
                                                        FontSize="11"
                                                        VerticalAlignment="Center" />
                                         </StackPanel>
@@ -253,14 +260,14 @@
                                             <StackPanel Orientation="Horizontal" Spacing="4">
                                                 <TextBlock Text="★"
                                                            Foreground="{x:Bind StarBrush, Mode=OneWay}"
-                                                           Visibility="{x:Bind StarVisibility}"
+                                                           Visibility="{x:Bind StarVisibility, Mode=OneWay}"
                                                            FontSize="11" VerticalAlignment="Center" />
-                                                <TextBlock Text="{x:Bind SubjectDisplay}"
+                                                <TextBlock Text="{x:Bind SubjectDisplay, Mode=OneWay}"
                                                            Foreground="{x:Bind PrimaryBrush, Mode=OneWay}"
-                                                           FontWeight="{x:Bind RowWeight}"
+                                                           FontWeight="{x:Bind RowWeight, Mode=OneWay}"
                                                            FontSize="12.5"
                                                            TextTrimming="CharacterEllipsis" />
-                                                <TextBlock Text="{x:Bind SnippetDisplay}"
+                                                <TextBlock Text="{x:Bind SnippetDisplay, Mode=OneWay}"
                                                            Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
                                                            FontSize="12.5"
                                                            TextTrimming="CharacterEllipsis" />
@@ -273,15 +280,15 @@
                                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                                        FontSize="11"
                                                        Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
-                                                       Visibility="{x:Bind ClipVisibility}"
+                                                       Visibility="{x:Bind ClipVisibility, Mode=OneWay}"
                                                        VerticalAlignment="Center" />
-                                            <Border Visibility="{x:Bind InvitationChipVisibility}"
+                                            <Border Visibility="{x:Bind InvitationChipVisibility, Mode=OneWay}"
                                                     BorderBrush="{x:Bind ChipBorderBrush, Mode=OneWay}"
                                                     BorderThickness="1"
                                                     CornerRadius="4"
                                                     Padding="4,1"
                                                     VerticalAlignment="Center">
-                                                <TextBlock Text="{x:Bind InvitationChipText}"
+                                                <TextBlock Text="{x:Bind InvitationChipText, Mode=OneWay}"
                                                            FontSize="10"
                                                            Foreground="{x:Bind SecondaryBrush, Mode=OneWay}" />
                                             </Border>
@@ -289,7 +296,7 @@
 
                                         <!-- Right-aligned monospace timestamp OR focused row E/H/R keycaps -->
                                         <TextBlock Grid.Column="4"
-                                                   Text="{x:Bind DateDisplay}"
+                                                   Text="{x:Bind DateDisplay, Mode=OneWay}"
                                                    Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
                                                    Visibility="{x:Bind DateVisibility, Mode=OneWay}"
                                                    FontFamily="Cascadia Mono, Consolas"
@@ -355,25 +362,41 @@
                     </Grid>
                 </Grid>
 
-                <Border x:Name="Divider2" Grid.Column="3" />
+                <!-- Draggable list column resizer (double-click resets to 468px) -->
+                <Grid x:Name="ListResizer" Grid.Column="3" Background="Transparent"
+                      PointerEntered="OnListResizerPointerEntered"
+                      PointerExited="OnListResizerPointerExited"
+                      PointerPressed="OnListResizerPointerPressed"
+                      PointerMoved="OnListResizerPointerMoved"
+                      PointerReleased="OnListResizerPointerReleased"
+                      DoubleTapped="OnListResizerDoubleTapped">
+                    <Border x:Name="Divider2" Width="1" HorizontalAlignment="Center" />
+                </Grid>
 
                 <!-- Reader OR Compose pane -->
                 <Grid x:Name="ReaderPaneGrid" Grid.Column="4">
                     <Grid x:Name="ReaderContentHost">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <!-- Reader header: Subject, metadata, Unsubscribe, Remote-image banner -->
+                        <!-- Reader header: Back button (narrow mode), Subject, metadata, Unsubscribe, Remote-image banner -->
                         <Grid x:Name="ReaderHeaderGrid" Grid.Row="0" Padding="24,14,20,12" BorderThickness="0,0,0,1">
                             <StackPanel Spacing="6">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
+                                    <Button x:Name="BackToListButton" Grid.Column="0" Content="← List" FontSize="11.5"
+                                            Height="24" Padding="8,0" Margin="0,0,10,0" CornerRadius="5" BorderThickness="1"
+                                            Visibility="Collapsed" Click="OnBackToListClick" IsTabStop="False" VerticalAlignment="Center" />
                                     <TextBlock x:Name="ReaderSubjectText"
+                                               Grid.Column="1"
                                                Text="Select a conversation (Enter)"
                                                FontSize="18"
                                                FontWeight="SemiBold"
@@ -382,7 +405,7 @@
                                                TextTrimming="CharacterEllipsis"
                                                MaxLines="2"
                                                TextWrapping="WrapWholeWords" />
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="12,0,0,0">
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="12,0,0,0">
                                         <TextBlock x:Name="ReaderZoomBadge" Visibility="Collapsed" FontSize="11"
                                                    FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
                                         <TextBlock x:Name="ReaderMetaText"
@@ -412,9 +435,22 @@
                             </StackPanel>
                         </Grid>
 
-                        <!-- WebView2 + Find bar + Empty / Multi-select / Error overlays -->
-                        <Grid Grid.Row="1">
+                        <!-- Collapsible AI Summary Bar -->
+                        <state:AiSummaryBar x:Name="AiSummaryControl" Grid.Row="1" />
+
+                        <!-- Calendar Holds Line -->
+                        <reader:HoldsLineView x:Name="HoldsLineControl" Grid.Row="2" />
+
+                        <!-- WebView2 + Find bar + RSVP popover + New Replies pill + Empty / Error overlays -->
+                        <Grid Grid.Row="3">
                             <WebView2 x:Name="ReaderWebView" Visibility="Collapsed" />
+
+                            <!-- Inline Invitation RSVP Popover -->
+                            <reader:RsvpPopoverPanel x:Name="RsvpPopoverControl"
+                                                     HorizontalAlignment="Left"
+                                                     VerticalAlignment="Top"
+                                                     Margin="24,12,0,0"
+                                                     Visibility="Collapsed" />
 
                             <!-- Floating Find-in-Conversation bar (Ctrl+F) -->
                             <Border x:Name="FindBar" Visibility="Collapsed"
@@ -435,6 +471,13 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Floating New Replies pill when new messages arrive below viewport -->
+                            <Button x:Name="NewRepliesPillButton" Visibility="Collapsed"
+                                    HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                    Margin="0,0,0,18" Height="28" Padding="14,0" CornerRadius="14"
+                                    BorderThickness="0" FontSize="12" FontWeight="Medium"
+                                    Click="OnNewRepliesPillClick" IsTabStop="False" />
+
                             <!-- Empty / Multi-select / Open-failure state -->
                             <StackPanel x:Name="ReaderEmptyState"
                                         VerticalAlignment="Center"
@@ -451,7 +494,7 @@
                         </Grid>
                     </Grid>
 
-                    <!-- W3 ComposeView seated directly in place of the reader when writing/replying -->
+                    <!-- WYSIWYG ComposeView seated directly in place of the reader when writing/replying -->
                     <compose:ComposeView x:Name="ComposeControl" Visibility="Collapsed" />
                 </Grid>
 
@@ -465,10 +508,10 @@
                 <calendar:DayPanelView x:Name="DayPanelControl" Grid.Column="6" Visibility="Collapsed" />
             </Grid>
 
-            <!-- W5 Calendar Mode Workspace (Ctrl+2) -->
+            <!-- Calendar Mode Workspace (Ctrl+2) -->
             <calendar:CalendarModeView x:Name="CalendarModeControl" Visibility="Collapsed" />
 
-            <!-- W3 Welcome Screen when zero accounts are configured -->
+            <!-- Welcome Screen when zero accounts are configured -->
             <accounts:WelcomeView x:Name="WelcomeControl" Visibility="Collapsed" />
         </Grid>
 
@@ -479,7 +522,7 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="FooterHints"
-                       Text="J/K move · Enter open · C compose · R reply · E archive · H snooze · V move · # trash · Z undo · Ctrl+K palette · ? help"
+                       Text="J/K move · Enter open · C compose · R reply · E archive · H snooze · V move · # trash · Z undo · Ctrl+J AI · Ctrl+K palette · ? help"
                        FontSize="11"
                        TextTrimming="CharacterEllipsis"
                        VerticalAlignment="Center" />
@@ -491,9 +534,11 @@
                        Margin="12,0,0,0" />
         </Grid>
 
-        <!-- W2 Command Palette / Snooze / Move / Label / Theme / Help Overlay -->
+        <!-- Modal Overlays: Command Palette, Find a Time, Quick Create / Go to Date -->
         <Grid x:Name="OverlayHostGrid" Grid.Row="0" Grid.RowSpan="3" Visibility="Collapsed">
             <palette:PaletteOverlay x:Name="PaletteControl" />
+            <scheduling:FindTimeOverlay x:Name="FindTimeControl" Visibility="Collapsed" />
+            <scheduling:QuickCreateOverlay x:Name="QuickCreateControl" Visibility="Collapsed" />
         </Grid>
     </Grid>
 </Window>

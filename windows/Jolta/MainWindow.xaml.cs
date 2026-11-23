@@ -4,7 +4,10 @@ using Jolta.Calendar;
 using Jolta.Compose;
 using Jolta.Palette;
 using Jolta.Platform;
+using Jolta.Reader;
+using Jolta.Scheduling;
 using Jolta.Settings;
+using Jolta.State;
 using JoltaFFI;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -25,20 +28,33 @@ public sealed partial class MainWindow : Window
     public KeyRouter KeyRouter { get; }
     public OAuthCoordinator OAuth { get; }
 
+    private readonly UiPrefs _prefs;
     private readonly PagedThreadSource _source;
     private readonly ReaderController _reader;
     private TrayIconController? _tray;
     private WindowsNotifier? _notifier;
+    private CalendarReminderScheduler? _reminderScheduler;
+    private PowerWatcher? _powerWatcher;
     private SettingsWindow? _settingsWindow;
 
     private bool _calendarMode;
     private bool _showsDayPanel;
+    private bool _singleColumn;
+    private bool _readerUpInSingleColumn;
+    private bool _sidebarFits = true;
+    private bool _dayPanelFits = true;
+    private double _preferredListWidth = UiPrefs.DefaultListWidth;
+    private bool _draggingResizer;
+    private double _resizerDragStartX;
+    private double _resizerDragStartWidth;
+
     private int _focusedIndex = -1;
     private bool _reportedLaunch;
     private bool _firstOpenRecorded;
     private bool _accountsCollapsed;
     private long _renderSeq;
     private long? _renderedThreadId;
+    private readonly List<long> _unseenReplyIds = new();
     private Stopwatch? _lastOpenSw;
     private double _lastCoreMs;
     private Task? _currentRenderTask;
@@ -51,22 +67,31 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
 
         var opts = LaunchOptions.Current;
+        _prefs = UiPrefs.Load(opts.DataDir);
+        _preferredListWidth = _prefs.ListWidth;
+
         ThemeStore = new ThemeStore();
         ThemeStore.AttachDispatcher(DispatcherQueue);
         ThemeStore.RegisterPalettes(OmarchyPalettes.All);
+        ThemeStore.ApplySavedPrefs(_prefs.ThemePreference, _prefs.DarkPaletteId, _prefs.LightPaletteId, _prefs.TextSize);
 
         ConfigureWindowChrome();
 
         Model = new AppModel(DispatcherQueue, ThemeStore, opts);
+        Model.MarkReadMode = _prefs.MarkReadMode;
+        if (_prefs.SidebarCollapsed) Model.ToggleSidebar();
+        RestoreSavedSortForCurrentSource();
         RecordTiming($"core_open_ms={Model.CoreOpenMs:F2}");
 
         OAuth = new OAuthCoordinator(Model);
         _reader = new ReaderController(ReaderWebView, Model.Core, ThemeStore.Active);
+        _reader.ExtraMenuItemsProvider = BuildReaderExtraMenuItems;
+
         _source = new PagedThreadSource(Model.Core, Model.Query, Model.Sort, ThemeStore.Active);
         ThreadListView.ItemsSource = _source;
 
-        // Initialize all integrated feature controls (W2 Palette/Scenery, W3 Accounts/Compose, W5 Calendar)
-        PaletteControl.Initialize(Model, ThemeStore, OnMailCommand, OnPaletteClosed);
+        // Initialize all integrated feature controls
+        PaletteControl.Initialize(Model, ThemeStore, OnMailCommand, OnModalOverlayClosed);
         WelcomeControl.Initialize(Model, ThemeStore, OAuth);
         ComposeControl.Initialize(Model, ThemeStore, () => WindowNative.GetWindowHandle(this), OnComposeClosed);
         CalendarModeControl.Initialize(Model, ThemeStore);
@@ -76,6 +101,23 @@ public sealed partial class MainWindow : Window
             CalendarModeControl.RevealEvent(occ);
         });
         InboxZeroControl.ComposeClicked += StartNewCompose;
+
+        // Initialize Section 1 & 2 controls (State, Reader, Scheduling)
+        AiSummaryControl.Initialize(Model, ThemeStore);
+        AwayStripControl.Initialize(Model, ThemeStore, info => _ = ShowAwaySheetAsync(info.AccountId));
+        HoldsLineControl.Initialize(Model, ThemeStore, OpenCalendarEditorWithDraft);
+        RsvpPopoverControl.Initialize(Model, ThemeStore, OpenCalendarEditorWithDraft);
+        FindTimeControl.Initialize(Model, ThemeStore, OnModalOverlayClosed);
+        QuickCreateControl.Initialize(
+            Model,
+            ThemeStore,
+            onDraftCreated: OpenCalendarEditorWithDraft,
+            onDatePicked: date =>
+            {
+                SetCalendarMode(true);
+                CalendarModeControl.CalendarModel.GoToDate(date);
+            },
+            onClosed: OnModalOverlayClosed);
 
         KeyRouter = new KeyRouter
         {
@@ -88,7 +130,7 @@ public sealed partial class MainWindow : Window
 
         WireEvents();
 
-        // Start W4 Windows notifications & tray icon unless running headless leak/scroll benchmarks
+        // Start platform integration (notifications, tray, calendar reminders, wake-from-sleep)
         if (opts.LeakCheckDonePath is null && !opts.ScrollTest)
         {
             StartPlatformIntegration();
@@ -99,11 +141,16 @@ public sealed partial class MainWindow : Window
             SearchBox.Text = opts.InitialQuery;
         }
 
-        _lastSidebarSignature = null;
-        _lastHeaderTabsSignature = null;
+        if (_prefs.ShowsDayPanel)
+        {
+            _showsDayPanel = true;
+        }
+
+        ApplyResponsiveLayout(_prefs.WindowWidth);
         RebuildSidebar();
         RefreshListHeaderAndTabs();
         RefreshSyncFooter();
+        AwayStripControl.Reload();
         UpdateWorkspaceVisibility();
         ApplyTheme();
 
@@ -156,16 +203,43 @@ public sealed partial class MainWindow : Window
                 OpenReplyCompose(ReplyMode.Reply, threadId);
             };
             _notifier.Start(subscribeToModelEvents: true);
+
+            _reminderScheduler = new CalendarReminderScheduler(Model, DispatcherQueue);
+            _reminderScheduler.OpenEventRequested += rem =>
+            {
+                _tray?.ShowWindow();
+                SetCalendarMode(true);
+                CalendarModeControl.CalendarModel.RevealEvent(rem.EventId, null);
+            };
+            _reminderScheduler.JoinMeetingRequested += rem =>
+            {
+                if (!string.IsNullOrWhiteSpace(rem.JoinUrl))
+                {
+                    SchedulingHelpers.OpenExternalUrl(rem.JoinUrl);
+                }
+            };
+            _reminderScheduler.Start();
+
+            _powerWatcher = new PowerWatcher(DispatcherQueue, () =>
+            {
+                try { Model.Core.SyncNow(); } catch { }
+                try { Model.Core.CheckAway(); } catch { }
+                _reminderScheduler?.Refresh();
+            }, Model.Core);
         }
         catch
         {
-            // Never block window startup if tray/notification registration fails in sandboxed runs.
+            // Never block window startup if platform hooks fail in sandboxed/headless runs.
         }
     }
 
     private void WireEvents()
     {
-        ThemeStore.Changed += ApplyTheme;
+        ThemeStore.Changed += () =>
+        {
+            ApplyTheme();
+            PersistPrefs();
+        };
         KeyRouter.CommandInvoked += OnMailCommand;
 
         Model.AccountsChanged += () =>
@@ -183,18 +257,88 @@ public sealed partial class MainWindow : Window
         Model.FindRequested += OpenFindBar;
         Model.ReaderScrollRequested += pages => _ = _reader.ScrollPagesAsync(pages);
         Model.ZoomChanged += OnZoomChanged;
-        Model.SidebarToggled += ApplySidebarCollapse;
+        Model.SidebarToggled += () =>
+        {
+            ApplyResponsiveLayout(RootGrid.ActualWidth > 0 ? RootGrid.ActualWidth : _prefs.WindowWidth);
+            PersistPrefs();
+        };
 
         Model.PaletteRequested += OpenPalette;
         Model.SettingsRequested += OpenSettingsWindow;
         Model.ComposeRequested += OpenComposeWithData;
-        Model.CoreEventReceived += ev => CalendarModeControl.CalendarModel.HandleCoreEvent(ev);
+        Model.CoreEventReceived += ev =>
+        {
+            CalendarModeControl.CalendarModel.HandleCoreEvent(ev);
+            if (ev is CoreEvent.HoldsChanged or CoreEvent.ListsChanged or CoreEvent.CalendarChanged)
+            {
+                if (Model.OpenThread is { } open) HoldsLineControl.RefreshForThread(open.ThreadId);
+            }
+            if (ev is CoreEvent.AwayChanged)
+            {
+                AwayStripControl.Reload();
+            }
+        };
+
+        // Calendar Mode -> Scheduling sheets
+        CalendarModeControl.QuickCreateRequested += () => OpenQuickCreate("quickEvent");
+        CalendarModeControl.GoToDateRequested += () => OpenQuickCreate("goToDate");
+        CalendarModeControl.FocusTimeRequested += () => _ = ShowFocusSheetAsync();
+        CalendarModeControl.OutOfOfficeRequested += () => _ = ShowAwaySheetAsync();
+        CalendarModeControl.FindTimeForEditorRequested += draft =>
+        {
+            long accountId = CalendarModeControl.CalendarModel.Calendars
+                .FirstOrDefault(c => c.Id == draft.CalendarId)?.AccountId
+                ?? Model.Accounts.FirstOrDefault()?.Id
+                ?? 0;
+            if (accountId <= 0)
+            {
+                Model.ShowToast("Add an account first to find available times");
+                return;
+            }
+            var emails = draft.People.Select(a => a.Address).Where(a => !string.IsNullOrWhiteSpace(a)).ToArray();
+            OverlayHostGrid.Visibility = Visibility.Visible;
+            FindTimeControl.Visibility = Visibility.Visible;
+            FindTimeControl.OpenForPeople(accountId, emails, string.IsNullOrWhiteSpace(draft.Room) ? null : draft.Room, (slot, room) =>
+            {
+                var updated = draft with
+                {
+                    Time = new OccurrenceTime.Timed(slot.Start, slot.End),
+                    Room = string.IsNullOrWhiteSpace(room) ? draft.Room : room,
+                    RoomName = string.IsNullOrWhiteSpace(room) ? draft.RoomName : "",
+                };
+                OpenCalendarEditorWithDraft(updated);
+            });
+        };
 
         _reader.AttachmentClicked += (msgId, idx) => _ = Model.OpenAttachmentAsync(msgId, idx);
         _reader.SaveAllAttachmentsClicked += msgId => _ = Model.SaveAttachmentsAsync(msgId, WindowNative.GetWindowHandle(this));
-        _reader.RsvpClicked += OnReaderRsvpClicked;
+        _reader.RsvpClicked += (msgId, action) => RsvpPopoverControl.HandleRsvpAction(msgId, action);
         _reader.ExternalLinkClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
         _reader.JoinMeetingClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
+    }
+
+    private IReadOnlyList<(string Label, Action Handler)> BuildReaderExtraMenuItems()
+    {
+        var items = new List<(string Label, Action Handler)>();
+        if (Model.OpenThread is not { } view) return items;
+
+        uint blocked = Model.BlockedRemoteImageCount(view);
+        bool hasSender = !string.IsNullOrEmpty(view.ImageSender);
+        if (blocked > 0)
+        {
+            items.Add(("Load Images", () => Model.LoadImagesForOpenThread()));
+            if (hasSender)
+            {
+                var sender = view.ImageSender;
+                items.Add(($"Always Load Images from {sender}", () => Model.TrustImageSender(sender, true)));
+            }
+        }
+        else if (hasSender && view.TrustedImageMessages.Length > 0)
+        {
+            var sender = view.ImageSender;
+            items.Add(($"Stop Loading Images from {sender}", () => Model.TrustImageSender(sender, false)));
+        }
+        return items;
     }
 
     private bool HandleOverlayAndModeKeys(KeyRoutedEventArgs e)
@@ -203,13 +347,24 @@ public sealed partial class MainWindow : Window
         {
             return PaletteControl.HandlePreviewKeyDown(e);
         }
+        if (FindTimeControl.IsOpen)
+        {
+            return FindTimeControl.HandlePreviewKeyDown(e);
+        }
+        if (QuickCreateControl.IsOpen)
+        {
+            return QuickCreateControl.HandlePreviewKeyDown(e);
+        }
+        if (RsvpPopoverControl.IsOpen)
+        {
+            return RsvpPopoverControl.HandlePreviewKeyDown(e);
+        }
         if (ComposeControl.IsOpen && !_calendarMode)
         {
             return ComposeControl.HandlePreviewKeyDown(e);
         }
         if (_calendarMode)
         {
-            // Allow global shortcuts (Ctrl+1, Ctrl+2, Ctrl+K, Ctrl+,, Ctrl+Shift+T) even in Calendar mode.
             bool ctrl = KeyRouter.IsKeyDown(VirtualKey.Control);
             if (ctrl && (e.Key is VirtualKey.Number1 or VirtualKey.Number2 or VirtualKey.K or (VirtualKey)188 ||
                          (e.Key == VirtualKey.T && KeyRouter.IsKeyDown(VirtualKey.Shift))))
@@ -226,17 +381,137 @@ public sealed partial class MainWindow : Window
         Title = "Jolta";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarGrid);
-        AppWindow.Resize(new SizeInt32(1340, 840));
+        AppWindow.Resize(new SizeInt32(_prefs.WindowWidth, _prefs.WindowHeight));
     }
 
-    private void ApplySidebarCollapse()
+    // MARK: - Responsive Layout & Draggable Column Resizer
+
+    private void OnRootSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        SidebarCol.Width = Model.SidebarCollapsed ? new GridLength(0) : new GridLength(212);
-        Divider1Col.Width = Model.SidebarCollapsed ? new GridLength(0) : new GridLength(1);
+        ApplyResponsiveLayout(e.NewSize.Width);
     }
+
+    private void ApplyResponsiveLayout(double width)
+    {
+        if (width <= 0) return;
+
+        bool single = width < 760;
+        bool sidebarFits = width >= 960;
+        bool dayPanelFits = width >= 1160;
+
+        bool wasSingle = _singleColumn;
+        _singleColumn = single;
+        _sidebarFits = sidebarFits;
+        _dayPanelFits = dayPanelFits;
+
+        if (!single && wasSingle)
+        {
+            _readerUpInSingleColumn = false;
+        }
+
+        bool showSidebar = !single && sidebarFits && !Model.SidebarCollapsed;
+        bool showDayPanel = !single && dayPanelFits && _showsDayPanel;
+
+        SidebarCol.Width = showSidebar ? new GridLength(212) : new GridLength(0);
+        Divider1Col.Width = showSidebar ? new GridLength(1) : new GridLength(0);
+
+        DayPanelDividerCol.Width = showDayPanel ? new GridLength(1) : new GridLength(0);
+        DayPanelCol.Width = showDayPanel ? new GridLength(300) : new GridLength(0);
+        DayPanelDivider.Visibility = showDayPanel ? Visibility.Visible : Visibility.Collapsed;
+        DayPanelControl.Visibility = showDayPanel ? Visibility.Visible : Visibility.Collapsed;
+
+        if (single)
+        {
+            bool showReader = _readerUpInSingleColumn || ComposeControl.IsOpen;
+            ListCol.Width = showReader ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            Divider2Col.Width = new GridLength(0);
+            ReaderCol.Width = showReader ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            BackToListButton.Visibility = showReader && !ComposeControl.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else
+        {
+            double sideW = showSidebar ? 213 : 0;
+            double panelW = showDayPanel ? 301 : 0;
+            double minReader = showDayPanel ? 340 : 420;
+            double maxList = Math.Max(320, width - sideW - panelW - 5 - minReader);
+            double clampedList = Math.Clamp(_preferredListWidth, 320, Math.Min(900, maxList));
+            ListCol.Width = new GridLength(clampedList);
+            Divider2Col.Width = new GridLength(5);
+            ReaderCol.Width = new GridLength(1, GridUnitType.Star);
+            BackToListButton.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnListResizerPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        Divider2.Width = 3;
+        Divider2.Background = ThemeStore.Active.Text3Brush;
+    }
+
+    private void OnListResizerPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (_draggingResizer) return;
+        Divider2.Width = 1;
+        Divider2.Background = ThemeStore.Active.LineBrush;
+    }
+
+    private void OnListResizerPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_singleColumn) return;
+        _draggingResizer = true;
+        _resizerDragStartX = e.GetCurrentPoint(RootGrid).Position.X;
+        _resizerDragStartWidth = ListCol.ActualWidth > 0 ? ListCol.ActualWidth : _preferredListWidth;
+        ListResizer.CapturePointer(e.Pointer);
+        Divider2.Width = 3;
+        Divider2.Background = ThemeStore.Active.AccentBrush;
+        e.Handled = true;
+    }
+
+    private void OnListResizerPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_draggingResizer) return;
+        double dx = e.GetCurrentPoint(RootGrid).Position.X - _resizerDragStartX;
+        _preferredListWidth = Math.Clamp(_resizerDragStartWidth + dx, 320, 900);
+        ApplyResponsiveLayout(RootGrid.ActualWidth);
+        e.Handled = true;
+    }
+
+    private void OnListResizerPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_draggingResizer) return;
+        _draggingResizer = false;
+        ListResizer.ReleasePointerCapture(e.Pointer);
+        Divider2.Width = 1;
+        Divider2.Background = ThemeStore.Active.LineBrush;
+        PersistPrefs();
+        e.Handled = true;
+    }
+
+    private void OnListResizerDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        _preferredListWidth = UiPrefs.DefaultListWidth;
+        ApplyResponsiveLayout(RootGrid.ActualWidth);
+        PersistPrefs();
+        e.Handled = true;
+    }
+
+    private void OnBackToListClick(object sender, RoutedEventArgs e)
+    {
+        if (_singleColumn && _readerUpInSingleColumn)
+        {
+            _readerUpInSingleColumn = false;
+            ApplyResponsiveLayout(RootGrid.ActualWidth);
+            ThreadListView.Focus(FocusState.Programmatic);
+        }
+    }
+
+    // MARK: - Mode Switching & Overlays
 
     private void SetCalendarMode(bool calendar)
     {
+        if (PaletteControl.IsOpen) PaletteControl.Close();
+        if (FindTimeControl.IsOpen) FindTimeControl.Close();
+        if (QuickCreateControl.IsOpen) QuickCreateControl.Close();
         if (_calendarMode == calendar) return;
         _calendarMode = calendar;
         UpdateWorkspaceVisibility();
@@ -254,15 +529,13 @@ public sealed partial class MainWindow : Window
     private void ToggleDayPanel()
     {
         _showsDayPanel = !_showsDayPanel;
-        DayPanelDividerCol.Width = _showsDayPanel ? new GridLength(1) : new GridLength(0);
-        DayPanelCol.Width = _showsDayPanel ? new GridLength(300) : new GridLength(0);
-        DayPanelDivider.Visibility = _showsDayPanel ? Visibility.Visible : Visibility.Collapsed;
-        DayPanelControl.Visibility = _showsDayPanel ? Visibility.Visible : Visibility.Collapsed;
+        ApplyResponsiveLayout(RootGrid.ActualWidth > 0 ? RootGrid.ActualWidth : _prefs.WindowWidth);
         if (_showsDayPanel)
         {
             DayPanelControl.Refresh();
         }
         StyleModeButtons();
+        PersistPrefs();
     }
 
     private void UpdateWorkspaceVisibility()
@@ -287,17 +560,108 @@ public sealed partial class MainWindow : Window
 
     private void OpenPalette(string mode)
     {
+        FindTimeControl.Close();
+        QuickCreateControl.Close();
         OverlayHostGrid.Visibility = Visibility.Visible;
         PaletteControl.Open(mode);
     }
 
-    private void OnPaletteClosed()
+    private void OpenQuickCreate(string mode)
     {
-        OverlayHostGrid.Visibility = Visibility.Collapsed;
-        if (!ComposeControl.IsOpen && !_calendarMode)
+        PaletteControl.Close();
+        FindTimeControl.Close();
+        OverlayHostGrid.Visibility = Visibility.Visible;
+        QuickCreateControl.Visibility = Visibility.Visible;
+        QuickCreateControl.Open(mode);
+    }
+
+    private void OpenFindTimeFromContext()
+    {
+        PaletteControl.Close();
+        QuickCreateControl.Close();
+        OverlayHostGrid.Visibility = Visibility.Visible;
+        FindTimeControl.Visibility = Visibility.Visible;
+
+        if (Model.OpenThread is { } thread)
         {
-            ThreadListView.Focus(FocusState.Programmatic);
+            FindTimeControl.OpenForThread(thread.ThreadId, OpenCalendarEditorWithDraft);
         }
+        else if (Model.Accounts.FirstOrDefault() is { } acc)
+        {
+            FindTimeControl.OpenForPeople(acc.Id, [], null, (slot, room) =>
+            {
+                var calId = CalendarModeControl.CalendarModel.Calendars.FirstOrDefault(c => c.Writable)?.Id ?? 0;
+                if (calId > 0)
+                {
+                    try
+                    {
+                        var draft = Model.Core.NewDraft(calId, new OccurrenceTime.Timed(slot.Start, slot.End));
+                        if (!string.IsNullOrWhiteSpace(room)) draft = draft with { Room = room, RoomName = "" };
+                        OpenCalendarEditorWithDraft(draft);
+                    }
+                    catch (Exception ex) { Model.ShowToast(ex.Message); }
+                }
+            });
+        }
+        else
+        {
+            OnModalOverlayClosed();
+            Model.ShowToast("Add an account first to find available times");
+        }
+    }
+
+    private void OnModalOverlayClosed()
+    {
+        if (!PaletteControl.IsOpen && !FindTimeControl.IsOpen && !QuickCreateControl.IsOpen)
+        {
+            OverlayHostGrid.Visibility = Visibility.Collapsed;
+            FindTimeControl.Visibility = Visibility.Collapsed;
+            QuickCreateControl.Visibility = Visibility.Collapsed;
+            if (!ComposeControl.IsOpen && !_calendarMode)
+            {
+                ThreadListView.Focus(FocusState.Programmatic);
+            }
+        }
+    }
+
+    private void OpenCalendarEditorWithDraft(EventDraft draft)
+    {
+        SetCalendarMode(true);
+        CalendarModeControl.OpenEditorWithDraft(draft);
+    }
+
+    private async Task ShowAwaySheetAsync(long? accountId = null)
+    {
+        var dialog = new AwaySheetDialog(
+            Model,
+            ThemeStore,
+            accountId,
+            onOpenCalendarSettings: () => OpenSettingsWindow("calendar"))
+        {
+            XamlRoot = Content.XamlRoot,
+        };
+        await dialog.ShowAsync();
+        if (dialog.Changed)
+        {
+            AwayStripControl.Reload();
+            if (!string.IsNullOrEmpty(dialog.ResultToast))
+            {
+                Model.ShowToast(dialog.ResultToast);
+            }
+        }
+    }
+
+    private async Task ShowFocusSheetAsync()
+    {
+        var dialog = new FocusSheetDialog(Model, ThemeStore, saved =>
+        {
+            CalendarModeControl.CalendarModel.Refresh();
+            Model.ShowToast(saved.Message);
+        })
+        {
+            XamlRoot = Content.XamlRoot,
+        };
+        await dialog.ShowAsync();
     }
 
     private void StartNewCompose()
@@ -307,6 +671,7 @@ public sealed partial class MainWindow : Window
         ReaderContentHost.Visibility = Visibility.Collapsed;
         ComposeControl.Visibility = Visibility.Visible;
         ComposeControl.StartNew();
+        ApplyResponsiveLayout(RootGrid.ActualWidth);
         UpdateWorkspaceVisibility();
     }
 
@@ -316,6 +681,7 @@ public sealed partial class MainWindow : Window
         ReaderContentHost.Visibility = Visibility.Collapsed;
         ComposeControl.Visibility = Visibility.Visible;
         ComposeControl.Open(data);
+        ApplyResponsiveLayout(RootGrid.ActualWidth);
         UpdateWorkspaceVisibility();
     }
 
@@ -327,6 +693,7 @@ public sealed partial class MainWindow : Window
         ReaderContentHost.Visibility = Visibility.Collapsed;
         ComposeControl.Visibility = Visibility.Visible;
         await ComposeControl.StartReplyAsync(mode, tid);
+        ApplyResponsiveLayout(RootGrid.ActualWidth);
         UpdateWorkspaceVisibility();
     }
 
@@ -334,6 +701,7 @@ public sealed partial class MainWindow : Window
     {
         ComposeControl.Visibility = Visibility.Collapsed;
         ReaderContentHost.Visibility = Visibility.Visible;
+        ApplyResponsiveLayout(RootGrid.ActualWidth);
         UpdateWorkspaceVisibility();
         ThreadListView.Focus(FocusState.Programmatic);
     }
@@ -357,33 +725,69 @@ public sealed partial class MainWindow : Window
                 var dlg = new AddImapDialog(Model, ThemeStore) { XamlRoot = Content.XamlRoot };
                 await dlg.ShowAsync();
             },
-            initialPage: page);
-        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+            initialPage: page,
+            onConnectCalendar: async accId => await OAuth.ConnectCalendarAsync(accId),
+            onOpenAwaySheet: () => DispatcherQueue.TryEnqueue(() => _ = ShowAwaySheetAsync()));
+        _settingsWindow.Closed += (_, _) =>
+        {
+            _settingsWindow = null;
+            PersistPrefs();
+        };
         _settingsWindow.Activate();
     }
 
-    private async void OnReaderRsvpClicked(long messageId, string action)
+    // MARK: - Preferences Persistence
+
+    private void RestoreSavedSortForCurrentSource()
     {
-        InvitationAnswer? answer = action.ToLowerInvariant() switch
+        if (_prefs.ListSorts.TryGetValue(Model.Source.Query, out var saved) && !string.IsNullOrWhiteSpace(saved))
         {
-            "accept" => InvitationAnswer.Accept,
-            "maybe" => InvitationAnswer.Maybe,
-            "decline" => InvitationAnswer.Decline,
-            _ => null,
-        };
-        if (answer is { } ans)
-        {
-            try
+            bool reversed = saved.StartsWith('-');
+            var keyName = saved.TrimStart('-');
+            var key = keyName switch
             {
-                var msg = await Model.Core.AnswerInvitation(messageId, ans, new AnswerOptions(Note: "", Notify: true, OccurrenceOnly: false));
-                Model.ShowToast(string.IsNullOrEmpty(msg) ? $"Responded: {action}" : msg);
-            }
-            catch (Exception ex)
-            {
-                Model.ShowToast($"Couldn't respond: {ex.Message}");
-            }
+                "sender" => SortKey.Sender,
+                "subject" => SortKey.Subject,
+                _ => SortKey.Date,
+            };
+            Model.SetSort(new ListSort(key, reversed));
         }
     }
+
+    private void PersistPrefs()
+    {
+        if (LaunchOptions.Current.LeakCheckDonePath is not null) return;
+        try
+        {
+            _prefs.ThemePreference = ThemeStore.Preference;
+            _prefs.DarkPaletteId = ThemeStore.DarkPalette.Id;
+            _prefs.LightPaletteId = ThemeStore.LightPalette.Id;
+            _prefs.TextSize = ThemeStore.TextSize;
+            _prefs.MarkReadMode = Model.MarkReadMode;
+            _prefs.SidebarCollapsed = Model.SidebarCollapsed;
+            _prefs.ShowsDayPanel = _showsDayPanel;
+            _prefs.ListWidth = _preferredListWidth;
+
+            var sortName = Model.Sort.Key switch
+            {
+                SortKey.Sender => "sender",
+                SortKey.Subject => "subject",
+                _ => "date",
+            };
+            _prefs.ListSorts[Model.Source.Query] = (Model.Sort.Reversed ? "-" : "") + sortName;
+
+            var size = AppWindow.Size;
+            if (size.Width >= 640 && size.Height >= 480)
+            {
+                _prefs.WindowWidth = size.Width;
+                _prefs.WindowHeight = size.Height;
+            }
+            _prefs.Save(Model.DataDir);
+        }
+        catch { }
+    }
+
+    // MARK: - Theme
 
     private void StyleModeButtons()
     {
@@ -415,7 +819,7 @@ public sealed partial class MainWindow : Window
         SearchBox.Resources["TextControlBorderBrushFocused"] = t.AccentBrush;
 
         ThemeButton.Content = t.IsDark ? "Light" : "Dark";
-        foreach (var btn in new[] { ComposeButton, PaletteButton, ThemeButton, SettingsButton })
+        foreach (var btn in new[] { ComposeButton, PaletteButton, ThemeButton, SettingsButton, BackToListButton })
         {
             btn.Background = t.RaiseBrush;
             btn.BorderBrush = t.LineBrush;
@@ -431,7 +835,7 @@ public sealed partial class MainWindow : Window
         SyncRetryButton.Foreground = t.Text2Brush;
 
         Divider1.Background = t.LineBrush;
-        Divider2.Background = t.LineBrush;
+        Divider2.Background = _draggingResizer ? t.AccentBrush : t.LineBrush;
         DayPanelDivider.Background = t.LineBrush;
 
         ListPaneGrid.Background = t.BgBrush;
@@ -493,6 +897,9 @@ public sealed partial class MainWindow : Window
             btn.Foreground = t.Text2Brush;
         }
 
+        NewRepliesPillButton.Background = t.TextBrush;
+        NewRepliesPillButton.Foreground = t.BgBrush;
+
         ReaderEmptyTitle.Foreground = t.Text2Brush;
         ReaderEmptySub.Foreground = t.Text3Brush;
         ReaderRetryButton.Background = t.RaiseBrush;
@@ -519,13 +926,19 @@ public sealed partial class MainWindow : Window
         _source.SetTheme(t);
         _ = _reader.ApplyThemeAsync(t, ThemeStore.TextSize);
 
-        // Propagate theme to all feature modules
+        // Propagate theme to all feature controls
         PaletteControl.ApplyTheme();
         InboxZeroControl.ApplyTheme(t);
         WelcomeControl.ApplyTheme();
         ComposeControl.ApplyTheme();
         CalendarModeControl.ApplyTheme();
         DayPanelControl.ApplyTheme();
+        AiSummaryControl.ApplyTheme();
+        AwayStripControl.ApplyTheme();
+        HoldsLineControl.ApplyTheme();
+        RsvpPopoverControl.ApplyTheme();
+        FindTimeControl.ApplyTheme();
+        QuickCreateControl.ApplyTheme();
     }
 
     // MARK: - Sidebar
@@ -661,6 +1074,7 @@ public sealed partial class MainWindow : Window
             accHeaderBtn.Click += (_, _) =>
             {
                 _accountsCollapsed = !_accountsCollapsed;
+                _lastSidebarSignature = null;
                 RebuildSidebar();
             };
             SidebarNavPanel.Children.Add(accHeaderBtn);
@@ -885,6 +1299,7 @@ public sealed partial class MainWindow : Window
         }
         Model.SetSearch("");
         Model.SetSource(source);
+        RestoreSavedSortForCurrentSource();
     }
 
     private void RefreshSyncFooter()
@@ -1226,6 +1641,7 @@ public sealed partial class MainWindow : Window
         if (active)
         {
             _notifier?.FlushPendingToast();
+            try { Model.Core.CheckAway(); } catch { }
         }
     }
 
@@ -1263,8 +1679,15 @@ public sealed partial class MainWindow : Window
             ReaderContentHost.Visibility = Visibility.Collapsed;
             ComposeControl.Visibility = Visibility.Visible;
             await ComposeControl.OpenDraftForThreadAsync(item.ThreadId);
+            ApplyResponsiveLayout(RootGrid.ActualWidth);
             UpdateWorkspaceVisibility();
             return;
+        }
+
+        if (_singleColumn && !_readerUpInSingleColumn)
+        {
+            _readerUpInSingleColumn = true;
+            ApplyResponsiveLayout(RootGrid.ActualWidth);
         }
 
         var totalSw = Stopwatch.StartNew();
@@ -1287,6 +1710,13 @@ public sealed partial class MainWindow : Window
 
         if (Model.IsMultiSelection)
         {
+            _renderedThreadId = null;
+            _unseenReplyIds.Clear();
+            NewRepliesPillButton.Visibility = Visibility.Collapsed;
+            AiSummaryControl.OnThreadOpened(null);
+            HoldsLineControl.RefreshForThread(null);
+            RsvpPopoverControl.Dismiss();
+
             ReaderWebView.Visibility = Visibility.Collapsed;
             ReaderEmptyState.Visibility = Visibility.Visible;
             ReaderRetryButton.Visibility = Visibility.Collapsed;
@@ -1301,6 +1731,13 @@ public sealed partial class MainWindow : Window
 
         if (Model.OpenFailure is { } err)
         {
+            _renderedThreadId = null;
+            _unseenReplyIds.Clear();
+            NewRepliesPillButton.Visibility = Visibility.Collapsed;
+            AiSummaryControl.OnThreadOpened(null);
+            HoldsLineControl.RefreshForThread(null);
+            RsvpPopoverControl.Dismiss();
+
             ReaderWebView.Visibility = Visibility.Collapsed;
             ReaderEmptyState.Visibility = Visibility.Visible;
             ReaderRetryButton.Visibility = Visibility.Visible;
@@ -1315,6 +1752,13 @@ public sealed partial class MainWindow : Window
 
         if (Model.OpenThread is not { } view)
         {
+            _renderedThreadId = null;
+            _unseenReplyIds.Clear();
+            NewRepliesPillButton.Visibility = Visibility.Collapsed;
+            AiSummaryControl.OnThreadOpened(null);
+            HoldsLineControl.RefreshForThread(null);
+            RsvpPopoverControl.Dismiss();
+
             ReaderWebView.Visibility = Visibility.Collapsed;
             ReaderEmptyState.Visibility = Visibility.Visible;
             ReaderRetryButton.Visibility = Visibility.Collapsed;
@@ -1361,15 +1805,43 @@ public sealed partial class MainWindow : Window
             RemoteImagesBanner.Visibility = Visibility.Collapsed;
         }
 
-        var allowed = Model.AllowedRemoteImageMessages(view);
-        double webMs = await _reader.ShowHtmlAsync(
-            view.Html,
-            ThemeStore.Active,
-            ThemeStore.TextSize,
-            allowed,
-            isNewThread ? view.StartMessageId : null);
+        if (isNewThread)
+        {
+            _unseenReplyIds.Clear();
+            NewRepliesPillButton.Visibility = Visibility.Collapsed;
+            RsvpPopoverControl.Dismiss();
+            AiSummaryControl.OnThreadOpened(view);
+        }
+        HoldsLineControl.RefreshForThread(view.ThreadId);
 
-        if (seq != _renderSeq) return;
+        var allowed = Model.AllowedRemoteImageMessages(view);
+        double webMs;
+        if (!isNewThread && _reader.LastLoadSucceeded)
+        {
+            var sw = Stopwatch.StartNew();
+            var belowViewport = await _reader.UpdateHtmlInPlaceAsync(view.Html, allowed);
+            sw.Stop();
+            webMs = sw.Elapsed.TotalMilliseconds;
+            if (seq != _renderSeq) return;
+            if (belowViewport.Length > 0)
+            {
+                foreach (var id in belowViewport)
+                {
+                    if (!_unseenReplyIds.Contains(id)) _unseenReplyIds.Add(id);
+                }
+                UpdateNewRepliesPill(view);
+            }
+        }
+        else
+        {
+            webMs = await _reader.ShowHtmlAsync(
+                view.Html,
+                ThemeStore.Active,
+                ThemeStore.TextSize,
+                allowed,
+                isNewThread ? view.StartMessageId : null);
+            if (seq != _renderSeq) return;
+        }
 
         if (_reader.LastLoadSucceeded)
         {
@@ -1387,11 +1859,55 @@ public sealed partial class MainWindow : Window
         RecordMemorySample(kind);
     }
 
+    private void UpdateNewRepliesPill(ThreadView view)
+    {
+        if (_unseenReplyIds.Count == 0)
+        {
+            NewRepliesPillButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_unseenReplyIds.Count == 1)
+        {
+            var sender = view.Messages.FirstOrDefault(m => m.Id == _unseenReplyIds[0])?.From;
+            NewRepliesPillButton.Content = string.IsNullOrWhiteSpace(sender)
+                ? "New reply ↓"
+                : $"New reply from {sender} ↓";
+        }
+        else
+        {
+            NewRepliesPillButton.Content = $"{_unseenReplyIds.Count} new replies ↓";
+        }
+        NewRepliesPillButton.Visibility = Visibility.Visible;
+    }
+
+    private async void OnNewRepliesPillClick(object sender, RoutedEventArgs e)
+    {
+        if (_unseenReplyIds.Count == 0) return;
+        long first = _unseenReplyIds[0];
+        _unseenReplyIds.Clear();
+        NewRepliesPillButton.Visibility = Visibility.Collapsed;
+        await _reader.RevealMessageAsync(first, smooth: true);
+    }
+
     // MARK: - Keyboard Commands
 
     private void OnRootPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         KeyRouter.HandlePreviewKeyDown(e);
+    }
+
+    private async void RunAiSearchFromSearchBoxAsync()
+    {
+        var query = SearchBox.Text.Trim();
+        if (string.IsNullOrEmpty(query)) return;
+        var translated = await AiSummaryBar.SearchWithAiAsync(Model, query);
+        if (!string.IsNullOrWhiteSpace(translated))
+        {
+            SearchBox.Text = translated;
+            SetCalendarMode(false);
+            Model.SetSearch(translated);
+            ThreadListView.Focus(FocusState.Programmatic);
+        }
     }
 
     private void OnMailCommand(MailCommand cmd)
@@ -1447,6 +1963,34 @@ public sealed partial class MainWindow : Window
                 break;
             case MailCommand.Unsubscribe:
                 _ = Model.UnsubscribeAsync();
+                break;
+            case MailCommand.Summarize:
+                if (SearchBox.FocusState != FocusState.Unfocused)
+                {
+                    RunAiSearchFromSearchBoxAsync();
+                }
+                else
+                {
+                    AiSummaryControl.SummarizeNow();
+                }
+                break;
+            case MailCommand.BookHold:
+                HoldsLineControl.BookCurrentHold();
+                break;
+            case MailCommand.FindTime:
+                OpenFindTimeFromContext();
+                break;
+            case MailCommand.QuickCreate:
+                OpenQuickCreate("quickEvent");
+                break;
+            case MailCommand.GoToDate:
+                OpenQuickCreate("goToDate");
+                break;
+            case MailCommand.OutOfOffice:
+                _ = ShowAwaySheetAsync();
+                break;
+            case MailCommand.FocusTime:
+                _ = ShowFocusSheetAsync();
                 break;
             case MailCommand.Undo:
                 Model.Undo();
@@ -1603,6 +2147,13 @@ public sealed partial class MainWindow : Window
                 Model.SelectedThreadIds.Add(cur.ThreadId);
                 _ = OpenFocusedThreadAsync();
             }
+            return;
+        }
+        if (_singleColumn && _readerUpInSingleColumn)
+        {
+            _readerUpInSingleColumn = false;
+            ApplyResponsiveLayout(RootGrid.ActualWidth);
+            ThreadListView.Focus(FocusState.Programmatic);
             return;
         }
         ThreadListView.Focus(FocusState.Programmatic);
@@ -1815,6 +2366,7 @@ public sealed partial class MainWindow : Window
                 };
                 bool reversed = parts[1] == "asc";
                 Model.SetSort(new ListSort(key, reversed));
+                PersistPrefs();
             }
         }
     }
@@ -1850,6 +2402,7 @@ public sealed partial class MainWindow : Window
             ReaderContentHost.Visibility = Visibility.Collapsed;
             ComposeControl.Visibility = Visibility.Visible;
             ComposeControl.OpenDraftById(did);
+            ApplyResponsiveLayout(RootGrid.ActualWidth);
             UpdateWorkspaceVisibility();
         }
     }
@@ -1954,9 +2507,12 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        PersistPrefs();
         RecordMemorySample("close");
         FlushTimings();
         _settingsWindow?.Close();
+        _powerWatcher?.Dispose();
+        _reminderScheduler?.Dispose();
         _notifier?.Dispose();
         _tray?.Dispose();
         CalendarModeControl.CalendarModel.Dispose();
