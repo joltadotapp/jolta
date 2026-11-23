@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using Jolta.Calendar;
 using JoltaFFI;
 using Microsoft.UI;
 using Microsoft.UI.Text;
@@ -16,8 +18,8 @@ namespace Jolta.Settings;
 
 /// <summary>
 /// Graphite-styled WinUI 3 settings window with sidebar navigation across
-/// General, Accounts, Appearance, AI, and Agents (MCP).
-/// All mail, account, AI, section, snippet, and MCP state delegates to <see cref="Core"/>.
+/// General, Accounts, Calendar, Appearance, AI, and Agents (MCP).
+/// All mail, account, calendar, AI, section, snippet, and MCP state delegates to <see cref="Core"/>.
 /// </summary>
 public sealed partial class SettingsWindow : Window
 {
@@ -27,9 +29,33 @@ public sealed partial class SettingsWindow : Window
     [
         new("general", "General", "\uE713"),
         new("accounts", "Accounts", "\uE77B"),
+        new("calendar", "Calendar", "\uE787"),
         new("appearance", "Appearance", "\uE790"),
         new("ai", "AI", "\uE945"),
         new("agents", "Agents (MCP)", "\uE950"),
+    ];
+
+    private static readonly (string Name, string Hex)[] CalendarSwatches =
+    [
+        ("Blue", "#4f6fae"),
+        ("Green", "#3f8a5e"),
+        ("Sand", "#8a7a5a"),
+        ("Plum", "#9a5a8a"),
+        ("Coral", "#c0504d"),
+        ("Amber", "#d08a2e"),
+        ("Teal", "#2e9aa8"),
+        ("Indigo", "#7a6fd0"),
+    ];
+
+    private static readonly (string ShortLabel, string FullLabel)[] WorkingDayLabels =
+    [
+        ("Mon", "Monday"),
+        ("Tue", "Tuesday"),
+        ("Wed", "Wednesday"),
+        ("Thu", "Thursday"),
+        ("Fri", "Friday"),
+        ("Sat", "Saturday"),
+        ("Sun", "Sunday"),
     ];
 
     private readonly AppModel _model;
@@ -37,6 +63,8 @@ public sealed partial class SettingsWindow : Window
     private readonly Func<OAuthProvider, Task> _onOAuthSignIn;
     private readonly Func<long, Task> _onOAuthSignInAgain;
     private readonly Func<Task> _onAddImap;
+    private readonly Func<long, Task>? _onConnectCalendar;
+    private readonly Action? _onOpenAwaySheet;
 
     private string _currentPage = "general";
 
@@ -70,6 +98,32 @@ public sealed partial class SettingsWindow : Window
     private string? _accountStatus;
     private string? _aliasError;
 
+    // Calendar page state
+    private CalendarList _calendarList = new([], []);
+    private readonly Dictionary<long, string> _calendarWorkingByAccount = new();
+    private readonly Dictionary<long, (string Text, bool IsError)> _calendarAccountMessages = new();
+    private string _newLocalCalendarName = "";
+    private string _newLocalCalendarColor = CalendarSwatches[0].Hex;
+    private (string Text, bool IsError)? _localCalendarStatus;
+    private string _subscribeUrlDraft = "";
+    private bool _subscribingCalendar;
+    private (string Text, bool IsError)? _subscribeStatus;
+    private long? _defaultCalendarId;
+    private long _defaultEventLengthMinutes = 30;
+    private bool _fileResponses;
+    private string? _calendarDefaultsError;
+    private WorkingHoursInfo? _workingHours;
+    private bool _workingHoursCustom;
+    private string? _workingHoursError;
+    private string _zoomLinkSaved = "";
+    private string _zoomLinkDraft = "";
+    private string? _zoomLinkError;
+    private string? _zoomLinkStatus;
+    private List<AwayInfo> _awayAccounts = [];
+    private readonly HashSet<long> _turningOffAwayIds = new();
+    private (string Text, bool IsError)? _awayStatus;
+    private string? _calendarLoadError;
+
     // AI page state
     private AiSettingsInfo? _aiSettings;
     private string _aiProviderChoice = "off"; // "off" | "openai" | "anthropic" | "custom"
@@ -101,13 +155,17 @@ public sealed partial class SettingsWindow : Window
         Func<OAuthProvider, Task> onOAuthSignIn,
         Func<long, Task> onOAuthSignInAgain,
         Func<Task> onAddImap,
-        string? initialPage = null)
+        string? initialPage = null,
+        Func<long, Task>? onConnectCalendar = null,
+        Action? onOpenAwaySheet = null)
     {
         _model = model;
         _themeStore = themeStore;
         _onOAuthSignIn = onOAuthSignIn;
         _onOAuthSignInAgain = onOAuthSignInAgain;
         _onAddImap = onAddImap;
+        _onConnectCalendar = onConnectCalendar;
+        _onOpenAwaySheet = onOpenAwaySheet;
 
         // Ensure all Omarchy palettes are registered on the UI thread.
         _themeStore.RegisterPalettes(OmarchyPalettes.All);
@@ -130,6 +188,7 @@ public sealed partial class SettingsWindow : Window
         _currentPage = NormalizePage(page);
         if (_currentPage == "general") LoadGeneralData();
         else if (_currentPage == "accounts") LoadAccountsData();
+        else if (_currentPage == "calendar") LoadCalendarData(checkAway: true);
         else if (_currentPage == "ai") LoadAiData();
         else if (_currentPage == "agents") LoadAgentsData();
 
@@ -145,6 +204,7 @@ public sealed partial class SettingsWindow : Window
         {
             "general" or "sections" or "snippets" or "notifications" => "general",
             "accounts" or "account" => "accounts",
+            "calendar" or "calendars" or "working-hours" or "away" or "oof" => "calendar",
             "appearance" or "themes" or "theme" => "appearance",
             "ai" or "intelligence" => "ai",
             "agents" or "mcp" or "activity" => "agents",
@@ -182,6 +242,11 @@ public sealed partial class SettingsWindow : Window
             LoadAccountsData();
             RebuildCurrentPage();
         }
+        else if (_currentPage == "calendar")
+        {
+            LoadCalendarData();
+            RebuildCurrentPage();
+        }
         else if (_currentPage == "general")
         {
             LoadGeneralData();
@@ -202,6 +267,12 @@ public sealed partial class SettingsWindow : Window
         if (_currentPage == "agents" && ev is CoreEvent.AgentDraft or CoreEvent.ListsChanged)
         {
             LoadAgentsData();
+            RebuildCurrentPage();
+        }
+        else if (_currentPage == "calendar" &&
+            ev is CoreEvent.CalendarChanged or CoreEvent.CalendarSynced or CoreEvent.AwayChanged or CoreEvent.CalendarOpFailed)
+        {
+            LoadCalendarData();
             RebuildCurrentPage();
         }
     }
@@ -332,6 +403,9 @@ public sealed partial class SettingsWindow : Window
                 break;
             case "accounts":
                 BuildAccountsPage();
+                break;
+            case "calendar":
+                BuildCalendarPage();
                 break;
             case "appearance":
                 BuildAppearancePage();
@@ -1192,6 +1266,1136 @@ public sealed partial class SettingsWindow : Window
         }
         LoadAccountsData();
         RebuildCurrentPage();
+    }
+
+    // =========================================================================
+    // MARK: - Calendar Page
+    // =========================================================================
+
+    private void LoadCalendarData(bool checkAway = false)
+    {
+        try
+        {
+            _calendarList = _model.Core.Calendars();
+            _calendarLoadError = null;
+        }
+        catch (Exception ex)
+        {
+            _calendarList = new([], []);
+            _calendarLoadError = FormatCoreError(ex);
+        }
+
+        try
+        {
+            _defaultCalendarId = _model.Core.DefaultCalendar();
+            _defaultEventLengthMinutes = _model.Core.DefaultEventLength();
+            _fileResponses = _model.Core.FileResponses();
+            _calendarDefaultsError = null;
+        }
+        catch (Exception ex)
+        {
+            _calendarDefaultsError = FormatCoreError(ex);
+        }
+
+        try
+        {
+            var custom = _model.Core.WorkingHours();
+            _workingHoursCustom = custom is not null;
+            _workingHours = custom ?? _model.Core.StandardWorkingHours();
+            _workingHoursError = null;
+        }
+        catch (Exception ex)
+        {
+            _workingHoursCustom = false;
+            _workingHours = new WorkingHoursInfo([true, true, true, true, true, false, false], 9 * 60, 17 * 60, TimeZoneInfo.Local.Id);
+            _workingHoursError = FormatCoreError(ex);
+        }
+
+        try
+        {
+            string savedZoom = _model.Core.ZoomLink() ?? "";
+            if (_zoomLinkDraft == _zoomLinkSaved)
+            {
+                _zoomLinkDraft = savedZoom;
+            }
+            _zoomLinkSaved = savedZoom;
+        }
+        catch (Exception ex)
+        {
+            _zoomLinkError = FormatCoreError(ex);
+        }
+
+        try
+        {
+            _awayAccounts = [.. _model.Core.AwayAccounts()];
+        }
+        catch (Exception ex)
+        {
+            _awayAccounts = [];
+            _awayStatus = (FormatCoreError(ex), true);
+        }
+
+        if (checkAway)
+        {
+            try { _model.Core.CheckAway(); } catch { }
+        }
+    }
+
+    private void BuildCalendarPage()
+    {
+        var t = _themeStore.Active;
+
+        if (!string.IsNullOrEmpty(_calendarLoadError))
+        {
+            PageContainer.Children.Add(MakeSection("Calendar", [MakeMessageBlock(_calendarLoadError, isError: true)]));
+        }
+
+        // 1. Accounts & Calendars
+        var accountRows = new List<UIElement>();
+        if (_calendarList.Accounts.Length == 0)
+        {
+            accountRows.Add(MakeInfoRow("No accounts yet", "Add an account in Settings › Accounts, or subscribe to a calendar below."));
+        }
+        else
+        {
+            foreach (var acct in _calendarList.Accounts)
+            {
+                long accountId = acct.Account.Id;
+                bool working = _calendarWorkingByAccount.TryGetValue(accountId, out var workingText);
+                bool hasMsg = _calendarAccountMessages.TryGetValue(accountId, out var acctMsg);
+                string detail = working
+                    ? workingText!
+                    : hasMsg
+                        ? acctMsg.Text
+                        : FormatCalendarAccountDetail(acct);
+                bool detailErr = !working && hasMsg && acctMsg.IsError;
+
+                var controls = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+
+                var captured = acct;
+                if (acct.NeedsConsent && !acct.CalendarOn)
+                {
+                    controls.Children.Add(MakeSmallButton(
+                        working ? "Connecting…" : "Connect Calendar",
+                        () => _ = SetAccountCalendarEnabledAsync(captured, on: true),
+                        enabled: !working));
+                }
+
+                var toggle = MakeToggleSwitch(
+                    acct.CalendarOn,
+                    on =>
+                    {
+                        if (on == captured.CalendarOn) return;
+                        _ = SetAccountCalendarEnabledAsync(captured, on);
+                    },
+                    enabled: !working);
+                controls.Children.Add(toggle);
+
+                accountRows.Add(MakeSettingRow(acct.Account.Address, detail, controls, detailIsError: detailErr));
+            }
+        }
+
+        PageContainer.Children.Add(MakeSection(
+            "Accounts & Calendars",
+            accountRows,
+            footer: "Calendar is off for every account until you turn it on. Turning it off removes the account's calendars from Jolta; the server keeps them."));
+
+        // Per-account synced calendar lists
+        foreach (var acct in _calendarList.Accounts)
+        {
+            if (!acct.CalendarOn || acct.Calendars.Length == 0) continue;
+            var rows = acct.Calendars.Select(BuildCalendarRow).ToList();
+            PageContainer.Children.Add(MakeSection(acct.Account.Address, rows));
+        }
+
+        // Local calendars + "+ New Local Calendar" form
+        var localCalendars = _calendarList.OtherCalendars.Where(c => c.Kind != CalendarKind.Webcal).ToList();
+        var localRows = localCalendars.Select(BuildCalendarRow).ToList();
+        localRows.Add(BuildNewLocalCalendarRow());
+        PageContainer.Children.Add(MakeSection(
+            "On this PC only",
+            localRows,
+            footer: "Events in a calendar on this PC stay here: they don't reach your phone or any server."));
+
+        // 2. Calendar Subscriptions (webcal:// / https://)
+        var subscriptions = _calendarList.OtherCalendars.Where(c => c.Kind == CalendarKind.Webcal).ToList();
+        var subRows = new List<UIElement>();
+        foreach (var sub in subscriptions)
+        {
+            subRows.Add(BuildCalendarRow(sub));
+        }
+        subRows.Add(BuildSubscribeCalendarRow());
+        PageContainer.Children.Add(MakeSection(
+            "Calendar Subscriptions",
+            subRows,
+            footer: "Subscriptions are read-only. Jolta checks webcal:// and https:// feeds for changes every few hours."));
+
+        // 3. Working Hours & Defaults
+        var defaultsRows = new List<UIElement>();
+        var writable = _calendarList.Accounts
+            .SelectMany(a => a.Calendars)
+            .Concat(_calendarList.OtherCalendars)
+            .Where(c => c.Writable)
+            .ToList();
+
+        var calOptions = new List<(string Label, long Value)>();
+        if (_defaultCalendarId is null || !writable.Any(c => c.Id == _defaultCalendarId.Value))
+        {
+            calOptions.Add(("None", -1L));
+        }
+        foreach (var c in writable)
+        {
+            calOptions.Add((c.Name, c.Id));
+        }
+        long selectedCalId = _defaultCalendarId is { } defId && writable.Any(c => c.Id == defId) ? defId : -1L;
+        var defaultCalCombo = MakeComboBox(calOptions, selectedCalId, SetDefaultCalendar);
+        defaultCalCombo.IsEnabled = writable.Count > 0;
+        defaultsRows.Add(MakeSettingRow(
+            "Default calendar",
+            "New events and double-clicks are created in this calendar.",
+            defaultCalCombo));
+
+        var durationValues = new List<long> { 15, 30, 45, 60, 90, 120 };
+        if (_defaultEventLengthMinutes > 0 && !durationValues.Contains(_defaultEventLengthMinutes))
+        {
+            durationValues.Add(_defaultEventLengthMinutes);
+            durationValues.Sort();
+        }
+        var durationOptions = durationValues
+            .Select(m => (FormatEventLengthLabel(m), m))
+            .ToList();
+        var durationCombo = MakeComboBox(durationOptions, _defaultEventLengthMinutes, SetDefaultEventLength);
+        defaultsRows.Add(MakeSettingRow(
+            "Default event duration",
+            "How long a new event lasts by default.",
+            durationCombo));
+
+        var fileResponsesToggle = MakeToggleSwitch(_fileResponses, SetFileResponses);
+        defaultsRows.Add(MakeSettingRow(
+            "File responses automatically",
+            "Replies to your meetings that only say yes, no or maybe go to the archive. Replies with a note stay in the inbox.",
+            fileResponsesToggle));
+
+        if (!string.IsNullOrEmpty(_calendarDefaultsError))
+        {
+            defaultsRows.Add(MakeMessageBlock(_calendarDefaultsError, isError: true));
+        }
+
+        if (_workingHours is not null)
+        {
+            defaultsRows.Add(BuildWorkingHoursBlock(_workingHours));
+        }
+
+        PageContainer.Children.Add(MakeSection(
+            "Working Hours & Defaults",
+            defaultsRows,
+            footer: "Find a time and Insert my availability suggest times inside these hours. Until you set them, Jolta uses your Outlook working hours on Microsoft 365, else Monday to Friday, 9:00 to 17:00."));
+
+        // 4. Video Calls
+        var videoRows = new List<UIElement>();
+        var zoomControls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var zoomBox = MakeTextBox(_zoomLinkDraft, "https://zoom.us/j/…", width: 220, mono: true);
+        var zoomSaveBtn = MakeSmallButton(
+            "Save",
+            SaveZoomLink,
+            enabled: !string.Equals(_zoomLinkDraft.Trim(), _zoomLinkSaved, StringComparison.Ordinal));
+        zoomBox.TextChanged += (_, _) =>
+        {
+            _zoomLinkDraft = zoomBox.Text;
+            zoomSaveBtn.IsEnabled = !string.Equals(_zoomLinkDraft.Trim(), _zoomLinkSaved, StringComparison.Ordinal);
+        };
+        zoomBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Enter)
+            {
+                e.Handled = true;
+                SaveZoomLink();
+            }
+        };
+        zoomControls.Children.Add(zoomBox);
+        zoomControls.Children.Add(zoomSaveBtn);
+        if (!string.IsNullOrEmpty(_zoomLinkSaved))
+        {
+            zoomControls.Children.Add(MakeSmallButton("Clear", ClearZoomLink));
+        }
+
+        string zoomDetail = !string.IsNullOrEmpty(_zoomLinkError)
+            ? _zoomLinkError
+            : !string.IsNullOrEmpty(_zoomLinkStatus)
+                ? _zoomLinkStatus
+                : "Offered as Zoom in Add video call across every calendar.";
+        videoRows.Add(MakeSettingRow(
+            "Personal Zoom link",
+            zoomDetail,
+            zoomControls,
+            detailIsError: !string.IsNullOrEmpty(_zoomLinkError)));
+
+        videoRows.Add(MakeInfoRow(
+            "Automatic meeting links",
+            "Google Meet links are generated automatically on Google calendars and Microsoft Teams links on Microsoft 365 calendars when you add a video call."));
+
+        PageContainer.Children.Add(MakeSection(
+            "Video Calls",
+            videoRows,
+            footer: "Zoom suggests your personal link only for people you meet regularly: anyone who has it can join while you're in another meeting on it."));
+
+        // 5. Out of Office
+        var awayRows = new List<UIElement>();
+        var openAwayBtn = MakeSmallButton("Set Out of Office…", OpenAwaySheet);
+        awayRows.Add(MakeSettingRow(
+            "Out of office & automatic replies",
+            "Set automatic replies on Microsoft 365 and add an out-of-office event across your calendars.",
+            openAwayBtn));
+
+        if (_awayAccounts.Count == 0)
+        {
+            awayRows.Add(MakeInfoRow(
+                "No Google or Microsoft 365 accounts",
+                "Jolta reads automatic replies from Gmail and Microsoft 365 accounts."));
+        }
+        else
+        {
+            foreach (var row in _awayAccounts)
+            {
+                var captured = row;
+                bool turningOff = _turningOffAwayIds.Contains(row.AccountId);
+
+                var rightControls = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+
+                rightControls.Children.Add(MakeAwayStateBadge(row.State));
+
+                if (row.State is AwayState.CalendarOff)
+                {
+                    var calAcct = _calendarList.Accounts.FirstOrDefault(a => a.Account.Id == row.AccountId);
+                    if (calAcct is not null)
+                    {
+                        bool acctBusy = _calendarWorkingByAccount.ContainsKey(row.AccountId);
+                        rightControls.Children.Add(MakeSmallButton(
+                            acctBusy ? "Turning on…" : "Turn On Calendar",
+                            () => _ = SetAccountCalendarEnabledAsync(calAcct, on: true),
+                            enabled: !acctBusy));
+                    }
+                }
+                else if (!row.Editable)
+                {
+                    string btnLabel = string.IsNullOrWhiteSpace(row.SettingsTitle) ? "Open Settings" : row.SettingsTitle;
+                    rightControls.Children.Add(MakeSmallButton(btnLabel, () => OpenExternalUrl(captured.SettingsUrl)));
+                }
+                else if (row.State is AwayState.On)
+                {
+                    rightControls.Children.Add(MakeSmallButton(
+                        turningOff ? "Turning off…" : "Turn Off",
+                        () => _ = TurnOffAwayAsync(captured),
+                        enabled: !turningOff));
+                }
+                else
+                {
+                    rightControls.Children.Add(MakeSmallButton("Edit…", OpenAwaySheet));
+                }
+
+                awayRows.Add(MakeSettingRow(row.Address, row.Detail, rightControls));
+            }
+        }
+
+        if (_awayStatus is { } awayMsg)
+        {
+            awayRows.Add(MakeMessageBlock(awayMsg.Text, isError: awayMsg.IsError));
+        }
+
+        PageContainer.Children.Add(MakeSection(
+            "Out of Office",
+            awayRows,
+            footer: "Jolta shows a banner over the mail list while automatic replies are on. On Microsoft 365 it sets and turns them off; Gmail's vacation responder opens in Gmail. Turning out of office off early also ends its events now."));
+    }
+
+    private UIElement BuildCalendarRow(CalendarInfo info)
+    {
+        var t = _themeStore.Active;
+        long calId = info.Id;
+
+        var rowGrid = new Grid
+        {
+            Padding = new Thickness(14, 10, 14, 10),
+            ColumnSpacing = 12,
+            MinHeight = 46,
+        };
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        // Color swatch picker button
+        var swatchBtn = MakeCalendarColorButton(info.Color, includeServerDefault: info.AccountId is not null, hex =>
+        {
+            RunCalendarMutation(() => _model.Core.SetCalendarColor(calId, hex));
+        });
+        Grid.SetColumn(swatchBtn, 0);
+        rowGrid.Children.Add(swatchBtn);
+
+        // Name + event/sync summary
+        var meta = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        meta.Children.Add(new TextBlock
+        {
+            Text = info.Name,
+            FontSize = 13,
+            FontWeight = FontWeights.Medium,
+            Foreground = t.TextBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+
+        string summary;
+        bool hasSyncErr = !string.IsNullOrWhiteSpace(info.SyncError);
+        if (hasSyncErr)
+        {
+            summary = info.SyncError!;
+        }
+        else
+        {
+            summary = info.Events == 1 ? "1 event" : $"{info.Events} events";
+            if (info.Synced is { } syncedUnix)
+            {
+                summary += $", synced {FormatTimestamp(syncedUnix)}";
+            }
+        }
+
+        meta.Children.Add(new TextBlock
+        {
+            Text = summary,
+            FontSize = 11.5,
+            Foreground = hasSyncErr ? t.DangerTextBrush : t.Text3Brush,
+            TextWrapping = TextWrapping.WrapWholeWords,
+        });
+        Grid.SetColumn(meta, 1);
+        rowGrid.Children.Add(meta);
+
+        // Right-side controls: Send-from (local), Show / Busy / Remind, Remove (local/feed)
+        var right = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        if (info.Kind == CalendarKind.Local && _calendarList.Accounts.Length > 0)
+        {
+            var accounts = _calendarList.Accounts.Select(a => a.Account).ToList();
+            var fromOptions = new List<(string Label, long Value)>();
+            if (info.SendFrom is null || !accounts.Any(a => a.Id == info.SendFrom.Value))
+            {
+                fromOptions.Add(("Invitations from…", -1L));
+            }
+            foreach (var a in accounts)
+            {
+                fromOptions.Add((a.Address, a.Id));
+            }
+            long currentFrom = info.SendFrom is { } sf && accounts.Any(a => a.Id == sf) ? sf : -1L;
+            var fromCombo = MakeComboBox(fromOptions, currentFrom, accId =>
+            {
+                if (accId >= 0)
+                {
+                    RunCalendarMutation(() => _model.Core.SetSendFrom(calId, accId));
+                }
+            });
+            fromCombo.MinWidth = 140;
+            fromCombo.MaxWidth = 180;
+            ToolTipService.SetToolTip(fromCombo, "The account Jolta emails this calendar's guests from");
+            right.Children.Add(fromCombo);
+        }
+
+        right.Children.Add(MakeCompactCheckBox("Show", info.Shown, "Show this calendar and sync it", on =>
+            RunCalendarMutation(() => _model.Core.SetCalendarShown(calId, on))));
+        right.Children.Add(MakeCompactCheckBox("Busy", info.CountsAsBusy, "Counts as busy: its events block time", on =>
+            RunCalendarMutation(() => _model.Core.SetCalendarBusy(calId, on))));
+        right.Children.Add(MakeCompactCheckBox("Remind", info.Notify, "Show reminders for this calendar's events", on =>
+            RunCalendarMutation(() => _model.Core.SetCalendarNotify(calId, on))));
+
+        if (info.AccountId is null)
+        {
+            var captured = info;
+            var removeBtn = MakeDangerButton("Remove", () => _ = RemoveCalendarAsync(captured));
+            ToolTipService.SetToolTip(removeBtn, "Remove this calendar");
+            right.Children.Add(removeBtn);
+        }
+
+        Grid.SetColumn(right, 2);
+        rowGrid.Children.Add(right);
+        return rowGrid;
+    }
+
+    private UIElement BuildNewLocalCalendarRow()
+    {
+        var controls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var colorBtn = MakeCalendarColorButton(_newLocalCalendarColor, includeServerDefault: false, hex =>
+        {
+            if (!string.IsNullOrWhiteSpace(hex))
+            {
+                _newLocalCalendarColor = hex;
+                RebuildCurrentPage();
+            }
+        });
+        controls.Children.Add(colorBtn);
+
+        var nameBox = MakeTextBox(_newLocalCalendarName, "Calendar name", width: 170);
+        var createBtn = MakeSmallButton(
+            "+ New Local Calendar",
+            CreateLocalCalendar,
+            enabled: !string.IsNullOrWhiteSpace(_newLocalCalendarName));
+        nameBox.TextChanged += (_, _) =>
+        {
+            _newLocalCalendarName = nameBox.Text;
+            createBtn.IsEnabled = !string.IsNullOrWhiteSpace(_newLocalCalendarName);
+        };
+        nameBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Enter && !string.IsNullOrWhiteSpace(_newLocalCalendarName))
+            {
+                e.Handled = true;
+                CreateLocalCalendar();
+            }
+        };
+
+        controls.Children.Add(nameBox);
+        controls.Children.Add(createBtn);
+
+        string detail = _localCalendarStatus?.Text ?? "For private plans, or when you have no calendar account.";
+        bool isErr = _localCalendarStatus?.IsError == true;
+        return MakeSettingRow("New local calendar", detail, controls, detailIsError: isErr);
+    }
+
+    private UIElement BuildSubscribeCalendarRow()
+    {
+        var controls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var urlBox = MakeTextBox(_subscribeUrlDraft, "webcal:// or https://…", width: 230, mono: true);
+        urlBox.IsEnabled = !_subscribingCalendar;
+        var subBtn = MakePrimaryButton(
+            _subscribingCalendar ? "Subscribing…" : "Subscribe",
+            () => _ = SubscribeCalendarAsync(),
+            enabled: !_subscribingCalendar && !string.IsNullOrWhiteSpace(_subscribeUrlDraft));
+        urlBox.TextChanged += (_, _) =>
+        {
+            _subscribeUrlDraft = urlBox.Text;
+            subBtn.IsEnabled = !_subscribingCalendar && !string.IsNullOrWhiteSpace(_subscribeUrlDraft);
+        };
+        urlBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Enter && !_subscribingCalendar && !string.IsNullOrWhiteSpace(_subscribeUrlDraft))
+            {
+                e.Handled = true;
+                _ = SubscribeCalendarAsync();
+            }
+        };
+
+        controls.Children.Add(urlBox);
+        controls.Children.Add(subBtn);
+
+        string detail = _subscribeStatus?.Text ?? "Add a webcal:// or https:// feed from a holiday, team, or sports calendar.";
+        bool isErr = _subscribeStatus?.IsError == true;
+        return MakeSettingRow("Subscribe to a calendar", detail, controls, detailIsError: isErr);
+    }
+
+    private UIElement BuildWorkingHoursBlock(WorkingHoursInfo hours)
+    {
+        var t = _themeStore.Active;
+        var panel = new StackPanel { Spacing = 10 };
+
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Working days & hours",
+            FontSize = 13,
+            FontWeight = FontWeights.Medium,
+            Foreground = t.TextBrush,
+        });
+
+        // Working days checkboxes (Mon-Sun)
+        var daysRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        for (int i = 0; i < WorkingDayLabels.Length; i++)
+        {
+            int dayIdx = i;
+            bool isChecked = dayIdx < hours.Days.Length && hours.Days[dayIdx];
+            var cb = MakeCompactCheckBox(
+                WorkingDayLabels[dayIdx].ShortLabel,
+                isChecked,
+                WorkingDayLabels[dayIdx].FullLabel,
+                on => ToggleWorkingDay(dayIdx, on));
+            daysRow.Children.Add(cb);
+        }
+        panel.Children.Add(daysRow);
+
+        // Start & End time selectors
+        var timesRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        timesRow.Children.Add(new TextBlock
+        {
+            Text = "Start",
+            FontSize = 12,
+            Foreground = t.Text2Brush,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        var startOptions = BuildTimeOfDayOptions(hours.Start, includeEndOfDay: false);
+        var startCombo = MakeComboBox(startOptions, hours.Start, startMin =>
+        {
+            if (_workingHours is null || _workingHours.Start == startMin) return;
+            SaveWorkingHours(_workingHours with { Start = startMin });
+        });
+        startCombo.MinWidth = 104;
+        timesRow.Children.Add(startCombo);
+
+        timesRow.Children.Add(new TextBlock
+        {
+            Text = "to",
+            FontSize = 12,
+            Foreground = t.Text3Brush,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        var endOptions = BuildTimeOfDayOptions(hours.End, includeEndOfDay: true);
+        var endCombo = MakeComboBox(endOptions, hours.End, endMin =>
+        {
+            if (_workingHours is null || _workingHours.End == endMin) return;
+            SaveWorkingHours(_workingHours with { End = endMin });
+        });
+        endCombo.MinWidth = 104;
+        timesRow.Children.Add(endCombo);
+
+        if (_workingHoursCustom)
+        {
+            timesRow.Children.Add(MakeSmallButton("Use Defaults", ResetWorkingHours));
+        }
+
+        panel.Children.Add(timesRow);
+
+        string zoneText = string.IsNullOrWhiteSpace(hours.Zone) ? TimeZoneInfo.Local.Id : hours.Zone;
+        string statusLine = !string.IsNullOrEmpty(_workingHoursError)
+            ? _workingHoursError
+            : _workingHoursCustom
+                ? $"Custom working hours in {zoneText}."
+                : $"Using defaults in {zoneText}.";
+        panel.Children.Add(new TextBlock
+        {
+            Text = statusLine,
+            FontSize = 11.5,
+            Foreground = !string.IsNullOrEmpty(_workingHoursError) ? t.DangerTextBrush : t.Text3Brush,
+            TextWrapping = TextWrapping.WrapWholeWords,
+        });
+
+        return MakeBlock(panel);
+    }
+
+    private Button MakeCalendarColorButton(string? currentHex, bool includeServerDefault, Action<string?> onPick)
+    {
+        var t = _themeStore.Active;
+        var swatchRect = new Border
+        {
+            Width = 12,
+            Height = 12,
+            CornerRadius = new CornerRadius(3),
+            Background = CalendarColorHelper.BarBrush(currentHex, t),
+            BorderBrush = t.LineBrush,
+            BorderThickness = new Thickness(0.5),
+        };
+
+        var flyout = new MenuFlyout();
+        foreach (var (name, hex) in CalendarSwatches)
+        {
+            string capturedHex = hex;
+            var item = new MenuFlyoutItem { Text = $"{name} ({hex})" };
+            item.Click += (_, _) => onPick(capturedHex);
+            flyout.Items.Add(item);
+        }
+
+        if (includeServerDefault)
+        {
+            flyout.Items.Add(new MenuFlyoutSeparator());
+            var resetItem = new MenuFlyoutItem { Text = "The Server's Color" };
+            resetItem.Click += (_, _) => onPick(null);
+            flyout.Items.Add(resetItem);
+        }
+
+        var btn = new Button
+        {
+            Content = swatchRect,
+            Flyout = flyout,
+            Width = 26,
+            Height = 26,
+            Padding = new Thickness(0),
+            Background = t.TransparentBrush,
+            BorderBrush = t.Line2Brush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTipService.SetToolTip(btn, "Calendar color");
+        return btn;
+    }
+
+    private CheckBox MakeCompactCheckBox(string label, bool isChecked, string tooltip, Action<bool> onChanged)
+    {
+        var t = _themeStore.Active;
+        var cb = new CheckBox
+        {
+            Content = label,
+            IsChecked = isChecked,
+            FontSize = 12,
+            Foreground = t.Text2Brush,
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTipService.SetToolTip(cb, tooltip);
+        cb.Checked += (_, _) => onChanged(true);
+        cb.Unchecked += (_, _) => onChanged(false);
+        return cb;
+    }
+
+    private Border MakeAwayStateBadge(AwayState state)
+    {
+        var t = _themeStore.Active;
+        var (text, fg) = state switch
+        {
+            AwayState.On => ("On", t.WarningTextBrush),
+            AwayState.Later => ("Scheduled", t.AccentTextBrush),
+            AwayState.CalendarOff => ("Calendar off", t.Text3Brush),
+            AwayState.Unknown => ("Unknown", t.Text3Brush),
+            _ => ("Off", t.Text3Brush),
+        };
+        return new Border
+        {
+            Background = t.KbdBrush,
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 2, 6, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 10.5,
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                Foreground = fg,
+            },
+        };
+    }
+
+    private async Task SetAccountCalendarEnabledAsync(CalendarAccount account, bool on)
+    {
+        long id = account.Account.Id;
+        if (_calendarWorkingByAccount.ContainsKey(id)) return;
+
+        _calendarAccountMessages.Remove(id);
+        _calendarWorkingByAccount[id] = on && account.NeedsConsent
+            ? "Continue in your browser…"
+            : on
+                ? "Finding calendars…"
+                : "Turning off…";
+        RebuildCurrentPage();
+
+        try
+        {
+            if (on && account.NeedsConsent)
+            {
+                if (_onConnectCalendar is not null)
+                {
+                    await _onConnectCalendar(id);
+                }
+                else
+                {
+                    await RunCalendarConsentDirectAsync(id);
+                }
+                _calendarAccountMessages[id] = ("Calendar is on. Jolta is syncing it.", false);
+            }
+            else
+            {
+                await _model.Core.SetCalendarEnabled(id, on);
+                if (on)
+                {
+                    _calendarAccountMessages[id] = ("Calendar is on. Jolta is syncing it.", false);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _calendarAccountMessages[id] = (FormatCoreError(ex), true);
+        }
+        finally
+        {
+            _calendarWorkingByAccount.Remove(id);
+            LoadCalendarData();
+            RebuildCurrentPage();
+        }
+    }
+
+    private async Task RunCalendarConsentDirectAsync(long accountId)
+    {
+        SignIn? session = null;
+        try
+        {
+            session = await _model.Core.BeginCalendarConsent(accountId);
+            string url = session.Url();
+            if (!string.IsNullOrWhiteSpace(url))
+            {
+                OpenExternalUrl(url);
+            }
+            _ = await session.Finish();
+        }
+        finally
+        {
+            if (session is not null)
+            {
+                try { session.Dispose(); } catch { }
+            }
+        }
+    }
+
+    private void CreateLocalCalendar()
+    {
+        string name = _newLocalCalendarName.Trim();
+        if (string.IsNullOrEmpty(name)) return;
+
+        try
+        {
+            var created = _model.Core.NewCalendarHere(name, _newLocalCalendarColor);
+            _newLocalCalendarName = "";
+            _localCalendarStatus = ($"Created \"{created.Name}\".", false);
+        }
+        catch (Exception ex)
+        {
+            _localCalendarStatus = (FormatCoreError(ex), true);
+        }
+
+        LoadCalendarData();
+        RebuildCurrentPage();
+    }
+
+    private async Task SubscribeCalendarAsync()
+    {
+        string url = _subscribeUrlDraft.Trim();
+        if (string.IsNullOrEmpty(url) || _subscribingCalendar) return;
+
+        _subscribingCalendar = true;
+        _subscribeStatus = null;
+        RebuildCurrentPage();
+
+        try
+        {
+            var info = await _model.Core.SubscribeCalendar(url);
+            if (!string.IsNullOrWhiteSpace(info.SyncError))
+            {
+                _subscribeStatus = ($"Added {info.Name}, but the first download failed: {info.SyncError}", true);
+            }
+            else
+            {
+                string eventsLabel = info.Events == 1 ? "1 event" : $"{info.Events} events";
+                _subscribeStatus = ($"Added {info.Name} with {eventsLabel}.", false);
+            }
+            _subscribeUrlDraft = "";
+        }
+        catch (Exception ex)
+        {
+            _subscribeStatus = (FormatCoreError(ex), true);
+        }
+        finally
+        {
+            _subscribingCalendar = false;
+            LoadCalendarData();
+            RebuildCurrentPage();
+        }
+    }
+
+    private async Task RemoveCalendarAsync(CalendarInfo info)
+    {
+        string message = info.Kind == CalendarKind.Local
+            ? "Its events are deleted. They exist only on this PC, so this can't be undone."
+            : "Its events leave Jolta. You can subscribe again later.";
+        if (!await ConfirmAsync($"Remove {info.Name}?", message, "Remove"))
+        {
+            return;
+        }
+
+        try
+        {
+            _model.Core.RemoveCalendar(info.Id);
+            if (info.Kind == CalendarKind.Webcal) _subscribeStatus = null;
+            else _localCalendarStatus = null;
+        }
+        catch (Exception ex)
+        {
+            string err = FormatCoreError(ex);
+            if (info.Kind == CalendarKind.Webcal) _subscribeStatus = (err, true);
+            else _localCalendarStatus = (err, true);
+        }
+
+        LoadCalendarData();
+        RebuildCurrentPage();
+    }
+
+    private void RunCalendarMutation(Action action)
+    {
+        try
+        {
+            action();
+            _calendarLoadError = null;
+        }
+        catch (Exception ex)
+        {
+            _calendarLoadError = FormatCoreError(ex);
+        }
+
+        LoadCalendarData();
+        RebuildCurrentPage();
+    }
+
+    private void SetDefaultCalendar(long calendarId)
+    {
+        if (calendarId < 0) return;
+        try
+        {
+            _model.Core.SetDefaultCalendar(calendarId);
+            _defaultCalendarId = calendarId;
+            _calendarDefaultsError = null;
+            LoadCalendarData();
+        }
+        catch (Exception ex)
+        {
+            _calendarDefaultsError = FormatCoreError(ex);
+        }
+        RebuildCurrentPage();
+    }
+
+    private void SetDefaultEventLength(long minutes)
+    {
+        try
+        {
+            _model.Core.SetDefaultEventLength(minutes);
+            _defaultEventLengthMinutes = minutes;
+            _calendarDefaultsError = null;
+        }
+        catch (Exception ex)
+        {
+            _calendarDefaultsError = FormatCoreError(ex);
+            RebuildCurrentPage();
+        }
+    }
+
+    private void SetFileResponses(bool on)
+    {
+        try
+        {
+            _model.Core.SetFileResponses(on);
+            _fileResponses = on;
+            _calendarDefaultsError = null;
+        }
+        catch (Exception ex)
+        {
+            _calendarDefaultsError = FormatCoreError(ex);
+            RebuildCurrentPage();
+        }
+    }
+
+    private void ToggleWorkingDay(int dayIndex, bool enabled)
+    {
+        if (_workingHours is null || dayIndex < 0 || dayIndex >= 7) return;
+        var days = new bool[7];
+        for (int i = 0; i < 7; i++)
+        {
+            days[i] = i < _workingHours.Days.Length && _workingHours.Days[i];
+        }
+        if (days[dayIndex] == enabled) return;
+        days[dayIndex] = enabled;
+        SaveWorkingHours(_workingHours with { Days = days });
+    }
+
+    private void SaveWorkingHours(WorkingHoursInfo next)
+    {
+        try
+        {
+            _model.Core.SetWorkingHours(next);
+            _workingHours = next;
+            _workingHoursCustom = true;
+            _workingHoursError = null;
+        }
+        catch (Exception ex)
+        {
+            _workingHoursError = FormatCoreError(ex);
+        }
+        RebuildCurrentPage();
+    }
+
+    private void ResetWorkingHours()
+    {
+        try
+        {
+            _model.Core.SetWorkingHours(null);
+            _workingHoursCustom = false;
+            _workingHours = _model.Core.StandardWorkingHours();
+            _workingHoursError = null;
+        }
+        catch (Exception ex)
+        {
+            _workingHoursError = FormatCoreError(ex);
+        }
+        RebuildCurrentPage();
+    }
+
+    private void SaveZoomLink()
+    {
+        string typed = _zoomLinkDraft.Trim();
+        try
+        {
+            _model.Core.SetZoomLink(string.IsNullOrEmpty(typed) ? null : typed);
+            _zoomLinkSaved = _model.Core.ZoomLink() ?? "";
+            _zoomLinkDraft = _zoomLinkSaved;
+            _zoomLinkError = null;
+            _zoomLinkStatus = string.IsNullOrEmpty(_zoomLinkSaved) ? "Zoom link cleared." : "Saved.";
+        }
+        catch (Exception ex)
+        {
+            _zoomLinkError = FormatCoreError(ex);
+            _zoomLinkStatus = null;
+        }
+        RebuildCurrentPage();
+    }
+
+    private void ClearZoomLink()
+    {
+        _zoomLinkDraft = "";
+        SaveZoomLink();
+    }
+
+    private void OpenAwaySheet()
+    {
+        if (_onOpenAwaySheet is not null)
+        {
+            _onOpenAwaySheet.Invoke();
+            return;
+        }
+        _model.ShowToast("Open Out of Office from the main window or command palette.");
+    }
+
+    private async Task TurnOffAwayAsync(AwayInfo info)
+    {
+        if (!_turningOffAwayIds.Add(info.AccountId)) return;
+        _awayStatus = null;
+        RebuildCurrentPage();
+
+        try
+        {
+            string toast = await _model.Core.TurnOffAway(info.AccountId);
+            if (!string.IsNullOrWhiteSpace(toast))
+            {
+                _awayStatus = (toast, false);
+            }
+        }
+        catch (Exception ex)
+        {
+            _awayStatus = (FormatCoreError(ex), true);
+        }
+        finally
+        {
+            _turningOffAwayIds.Remove(info.AccountId);
+            LoadCalendarData();
+            RebuildCurrentPage();
+        }
+    }
+
+    private static string FormatCalendarAccountDetail(CalendarAccount acct)
+    {
+        if (acct.CalendarOn)
+        {
+            int shown = acct.Calendars.Count(c => c.Shown);
+            return $"{acct.Account.Provider}. {shown} of {acct.Calendars.Length} calendars shown.";
+        }
+        if (acct.NeedsConsent)
+        {
+            string vendor = string.Equals(acct.Account.Kind, "gmail", StringComparison.OrdinalIgnoreCase)
+                ? "Google"
+                : "Microsoft";
+            return $"{acct.Account.Provider}. Turning it on asks {vendor} for calendar access in your browser.";
+        }
+        return $"{acct.Account.Provider}. Uses the account's password for CalDAV.";
+    }
+
+    private static string FormatEventLengthLabel(long minutes) => minutes switch
+    {
+        60 => "1 hour",
+        90 => "1.5 hours",
+        120 => "2 hours",
+        _ => $"{minutes} minutes",
+    };
+
+    private static List<(string Label, uint Value)> BuildTimeOfDayOptions(uint currentMinutes, bool includeEndOfDay)
+    {
+        var values = new List<uint>();
+        uint max = includeEndOfDay ? 24u * 60u : 23u * 60u + 30u;
+        for (uint m = 0; m <= max; m += 30)
+        {
+            values.Add(m);
+        }
+        if (currentMinutes <= 24u * 60u && !values.Contains(currentMinutes))
+        {
+            values.Add(currentMinutes);
+            values.Sort();
+        }
+        return values.Select(m => ($"{m / 60:00}:{m % 60:00}", m)).ToList();
+    }
+
+    private static string FormatCoreError(Exception ex) => ex switch
+    {
+        CoreException.SignIn s => s.message,
+        CoreException.Failed f => f.message,
+        CoreException.Query q => q.message,
+        CoreException.NotFound n => n.message,
+        _ => ex.Message,
+    };
+
+    private static void OpenExternalUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch { }
     }
 
     // =========================================================================
@@ -2189,7 +3393,7 @@ public sealed partial class SettingsWindow : Window
         return section;
     }
 
-    private UIElement MakeSettingRow(string title, string? detail, FrameworkElement control)
+    private UIElement MakeSettingRow(string title, string? detail, FrameworkElement control, bool detailIsError = false)
     {
         var t = _themeStore.Active;
         var grid = new Grid
@@ -2215,7 +3419,7 @@ public sealed partial class SettingsWindow : Window
             {
                 Text = detail,
                 FontSize = 11.5,
-                Foreground = t.Text3Brush,
+                Foreground = detailIsError ? t.DangerTextBrush : t.Text3Brush,
                 TextWrapping = TextWrapping.WrapWholeWords,
             });
         }
