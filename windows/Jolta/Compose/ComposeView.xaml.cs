@@ -5,19 +5,21 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Shapes;
-using Windows.Foundation;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.System;
+using Windows.UI;
 using WinRT.Interop;
 
 namespace Jolta.Compose;
 
 /// <summary>
-/// Full Graphite-styled mail compose surface hosted inside the reader pane.
-/// Handles new messages, replies, reply-all, forwards, drafts, attachments,
-/// snippet expansion, recipient autocomplete, undo send, scheduled send,
-/// and follow-up reminders — delegating all mail logic to JoltaFFI.Core.
+/// Full Graphite-styled WYSIWYG mail compose surface hosted inside the reader pane.
+/// Handles new messages, replies, reply-all, forwards, drafts, rich text formatting,
+/// recipient pill chips with Rust-backed autocomplete, inline pasted/dropped images,
+/// attachments, snippet expansion, undo send, scheduled send, and follow-up reminders —
+/// delegating all mail and body-format logic to JoltaFFI.Core.
 /// </summary>
 public sealed partial class ComposeView : UserControl
 {
@@ -26,11 +28,14 @@ public sealed partial class ComposeView : UserControl
     private Func<IntPtr>? _getWindowHandle;
     private Action? _onClosed;
 
+    private readonly RichBodyBridge _bridge = new();
     private ComposeData? _draft;
     private MailSender[] _senders = [];
     private bool _suppressSync;
     private bool _showCcBcc;
     private int _openFlyoutCount;
+    private bool _isDialogOpen;
+    private string? _appliedThemeId;
 
     // Schedule & follow-up reminder state
     private long? _scheduledAt;
@@ -45,21 +50,48 @@ public sealed partial class ComposeView : UserControl
     private readonly Dictionary<string, string> _attachmentSizes = new(StringComparer.OrdinalIgnoreCase);
     private int _sizeLookupSeq;
 
-    // Recipient autocomplete state
-    private TextBox? _activeRecipientBox;
-    private PersonInfo[] _suggestions = [];
-    private int _selectedSuggestionIndex;
-    private bool _suggestionsDismissed;
-
     public bool IsOpen => _draft is not null && Visibility == Visibility.Visible;
+
+    private bool IsBodyFocused => BodyRichEditBox.FocusState != FocusState.Unfocused;
 
     public ComposeView()
     {
         InitializeComponent();
+
         _autosaveTimer = DispatcherQueue.CreateTimer();
         _autosaveTimer.Interval = TimeSpan.FromSeconds(2);
         _autosaveTimer.IsRepeating = false;
         _autosaveTimer.Tick += (_, _) => SaveDraftNow(showStatus: true);
+
+        WireRecipientChipInput(ToChipInput, ToRow);
+        WireRecipientChipInput(CcChipInput, CcRow);
+        WireRecipientChipInput(BccChipInput, BccRow);
+    }
+
+    private void WireRecipientChipInput(RecipientChipInput chipInput, Grid row)
+    {
+        chipInput.Configure(
+            getCore: () => _model?.Core,
+            getAccountId: () => _draft?.AccountId,
+            getAllRecipients: () => ComposeHelpers.JoinRecipients(
+                ToChipInput.AddressesText,
+                CcChipInput.AddressesText,
+                BccChipInput.AddressesText));
+
+        chipInput.AddressesChanged += () =>
+        {
+            if (!_suppressSync) OnDraftEdited();
+        };
+        chipInput.InputGotFocus += () =>
+        {
+            var t = _themeStore?.Active ?? GraphiteTheme.Dark;
+            row.BorderBrush = t.AccentBrush;
+        };
+        chipInput.InputLostFocus += () =>
+        {
+            var t = _themeStore?.Active ?? GraphiteTheme.Dark;
+            row.BorderBrush = t.Line2Brush;
+        };
     }
 
     public void Initialize(AppModel model, ThemeStore themeStore, Func<IntPtr> getWindowHandle, Action onClosed)
@@ -90,8 +122,9 @@ public sealed partial class ComposeView : UserControl
         }
 
         _autosaveTimer?.Stop();
-        HideSuggestions();
+        HideAllSuggestions();
 
+        var t = _themeStore?.Active ?? GraphiteTheme.Dark;
         _draft = data with { Body = ComposeHelpers.NormalizeLineEndings(data.Body) };
         _scheduledAt = null;
         _scheduledLabel = null;
@@ -103,11 +136,11 @@ public sealed partial class ComposeView : UserControl
         {
             PopulateSenders(_draft);
 
-            ToBox.Text = _draft.To;
-            CcBox.Text = _draft.Cc;
-            BccBox.Text = _draft.Bcc;
+            ToChipInput.AddressesText = _draft.To;
+            CcChipInput.AddressesText = _draft.Cc;
+            BccChipInput.AddressesText = _draft.Bcc;
             SubjectBox.Text = _draft.Subject;
-            BodyTextBox.Text = _draft.Body;
+            _bridge.LoadBody(BodyRichEditBox, _model.Core, _draft.Body, t);
 
             _showCcBcc = !string.IsNullOrWhiteSpace(_draft.Cc) || !string.IsNullOrWhiteSpace(_draft.Bcc);
             UpdateCcBccVisibility();
@@ -123,7 +156,9 @@ public sealed partial class ComposeView : UserControl
         }
 
         Visibility = Visibility.Visible;
+        _appliedThemeId = t.Id;
         ApplyTheme();
+        RefreshFormatToolbarState();
 
         // Warm recipient index in the background so the first keystroke is instant.
         var core = _model.Core;
@@ -251,6 +286,7 @@ public sealed partial class ComposeView : UserControl
         }
 
         _autosaveTimer?.Stop();
+        CommitAllPendingRecipients();
         SyncFieldsToDraft();
 
         // If editing a previously scheduled message, Esc puts it back on schedule.
@@ -285,39 +321,16 @@ public sealed partial class ComposeView : UserControl
     public bool HandlePreviewKeyDown(KeyRoutedEventArgs e)
     {
         if (!IsOpen) return false;
+        if (_isDialogOpen) return true;
+
+        // Recipient autocomplete navigation takes priority when any chip dropdown is open.
+        if (ToChipInput.IsSuggestionsOpen && ToChipInput.HandlePreviewKeyDown(e)) return true;
+        if (CcChipInput.IsSuggestionsOpen && CcChipInput.HandlePreviewKeyDown(e)) return true;
+        if (BccChipInput.IsSuggestionsOpen && BccChipInput.HandlePreviewKeyDown(e)) return true;
 
         bool ctrl = KeyRouter.IsKeyDown(VirtualKey.Control);
         bool shift = KeyRouter.IsKeyDown(VirtualKey.Shift);
         bool alt = KeyRouter.IsKeyDown(VirtualKey.Menu);
-
-        // Recipient suggestion navigation takes priority while dropdown is visible.
-        if (SuggestionsOverlay.Visibility == Visibility.Visible && _suggestions.Length > 0 && !ctrl && !alt)
-        {
-            int visibleCount = Math.Min(_suggestions.Length, 8);
-            switch (e.Key)
-            {
-                case VirtualKey.Down:
-                    _selectedSuggestionIndex = (_selectedSuggestionIndex + 1) % visibleCount;
-                    RenderSuggestions();
-                    e.Handled = true;
-                    return true;
-                case VirtualKey.Up:
-                    _selectedSuggestionIndex = (_selectedSuggestionIndex - 1 + visibleCount) % visibleCount;
-                    RenderSuggestions();
-                    e.Handled = true;
-                    return true;
-                case VirtualKey.Enter:
-                case VirtualKey.Tab:
-                    AcceptSuggestion(_suggestions[Math.Clamp(_selectedSuggestionIndex, 0, visibleCount - 1)]);
-                    e.Handled = true;
-                    return true;
-                case VirtualKey.Escape:
-                    _suggestionsDismissed = true;
-                    HideSuggestions();
-                    e.Handled = true;
-                    return true;
-            }
-        }
 
         if (ctrl && !alt)
         {
@@ -330,6 +343,7 @@ public sealed partial class ComposeView : UserControl
 
                 case VirtualKey.S when !shift:
                     e.Handled = true;
+                    CommitAllPendingRecipients();
                     SyncFieldsToDraft();
                     SaveDraftNow(showStatus: true);
                     return true;
@@ -339,22 +353,52 @@ public sealed partial class ComposeView : UserControl
                     _ = AttachFilesAsync();
                     return true;
 
-                case VirtualKey.B when !shift && BodyTextBox.FocusState != FocusState.Unfocused:
+                case VirtualKey.B when !shift && IsBodyFocused:
                     e.Handled = true;
-                    ApplyInlineFormat("**");
+                    RunBodyFormat(core => _bridge.ToggleBold(BodyRichEditBox, core));
                     return true;
 
-                case VirtualKey.I when !shift && BodyTextBox.FocusState != FocusState.Unfocused:
+                case VirtualKey.I when !shift && IsBodyFocused:
                     e.Handled = true;
-                    ApplyInlineFormat("*");
+                    RunBodyFormat(core => _bridge.ToggleItalic(BodyRichEditBox, core));
                     return true;
 
-                case VirtualKey.Number8 when shift && BodyTextBox.FocusState != FocusState.Unfocused:
+                case VirtualKey.U when !shift && IsBodyFocused:
                     e.Handled = true;
-                    ApplyLineFormat("- ", ["- ", "* ", "• "]);
+                    RunBodyFormat(core => _bridge.ToggleUnderline(BodyRichEditBox, core));
                     return true;
 
-                // Allow global app shortcuts through to KeyRouter.
+                case VirtualKey.X when shift && IsBodyFocused:
+                    e.Handled = true;
+                    RunBodyFormat(core => _bridge.ToggleStrike(BodyRichEditBox, core));
+                    return true;
+
+                case VirtualKey.K when IsBodyFocused:
+                    e.Handled = true;
+                    _ = ShowLinkDialogAsync();
+                    return true;
+
+                case VirtualKey.Number8 when shift && IsBodyFocused:
+                    e.Handled = true;
+                    RunBodyFormat(core => _bridge.ToggleBlock(BodyRichEditBox, core, LineKind.Bullet, ActiveTheme));
+                    return true;
+
+                case VirtualKey.Number7 when shift && IsBodyFocused:
+                    e.Handled = true;
+                    RunBodyFormat(core => _bridge.ToggleBlock(BodyRichEditBox, core, LineKind.Number, ActiveTheme));
+                    return true;
+
+                case (VirtualKey)222 when !shift && IsBodyFocused: // OEM_7 (Ctrl+')
+                    e.Handled = true;
+                    RunBodyFormat(core => _bridge.ToggleBlock(BodyRichEditBox, core, LineKind.Quote, ActiveTheme));
+                    return true;
+
+                case (VirtualKey)220 when !shift && IsBodyFocused: // OEM_5 (Ctrl+\)
+                    e.Handled = true;
+                    RunBodyFormat(core => _bridge.ClearFormatting(BodyRichEditBox, core, ActiveTheme));
+                    return true;
+
+                // Allow global app shortcuts through to KeyRouter when not handled by body editor.
                 case VirtualKey.K when !shift:
                 case VirtualKey.S when shift:
                 case VirtualKey.T when shift:
@@ -370,7 +414,6 @@ public sealed partial class ComposeView : UserControl
         {
             if (_openFlyoutCount > 0)
             {
-                // Let the open MenuFlyout close first.
                 return true;
             }
             e.Handled = true;
@@ -379,13 +422,15 @@ public sealed partial class ComposeView : UserControl
         }
 
         // Keep all other keys inside compose so single-key triage commands (E, #, J, K, etc.)
-        // never fire against the thread list while composing — even if focus is on a button or ComboBox.
+        // never fire against the thread list while composing.
         return true;
     }
 
     public void ApplyTheme()
     {
-        var t = _themeStore?.Active ?? GraphiteTheme.Dark;
+        var t = ActiveTheme;
+        bool themeSwitchedWhileOpen = IsOpen && _model is not null && _draft is not null && _appliedThemeId != t.Id;
+        _appliedThemeId = t.Id;
 
         RequestedTheme = t.IsDark ? ElementTheme.Dark : ElementTheme.Light;
         ComposeRootGrid.Background = t.ReaderBrush;
@@ -401,9 +446,9 @@ public sealed partial class ComposeView : UserControl
         FromComboBox.BorderBrush = t.LineBrush;
         FromComboBox.Foreground = t.TextBrush;
 
-        ToRow.BorderBrush = ToBox.FocusState != FocusState.Unfocused ? t.AccentBrush : t.Line2Brush;
-        CcRow.BorderBrush = CcBox.FocusState != FocusState.Unfocused ? t.AccentBrush : t.Line2Brush;
-        BccRow.BorderBrush = BccBox.FocusState != FocusState.Unfocused ? t.AccentBrush : t.Line2Brush;
+        ToRow.BorderBrush = ToChipInput.HasInputFocus ? t.AccentBrush : t.Line2Brush;
+        CcRow.BorderBrush = CcChipInput.HasInputFocus ? t.AccentBrush : t.Line2Brush;
+        BccRow.BorderBrush = BccChipInput.HasInputFocus ? t.AccentBrush : t.Line2Brush;
         SubjectRow.BorderBrush = SubjectBox.FocusState != FocusState.Unfocused ? t.AccentBrush : t.Line2Brush;
 
         ToLabel.Foreground = t.Text3Brush;
@@ -411,11 +456,11 @@ public sealed partial class ComposeView : UserControl
         BccLabel.Foreground = t.Text3Brush;
         SubjectLabel.Foreground = t.Text3Brush;
 
-        StyleBorderlessTextBox(ToBox, t);
-        StyleBorderlessTextBox(CcBox, t);
-        StyleBorderlessTextBox(BccBox, t);
+        ToChipInput.ApplyTheme(t);
+        CcChipInput.ApplyTheme(t);
+        BccChipInput.ApplyTheme(t);
         StyleBorderlessTextBox(SubjectBox, t);
-        StyleBorderlessTextBox(BodyTextBox, t);
+        StyleBorderlessRichEditBox(BodyRichEditBox, t);
 
         CcBccToggleButton.Background = t.TransparentBrush;
         CcBccToggleButton.Foreground = t.Text3Brush;
@@ -435,7 +480,17 @@ public sealed partial class ComposeView : UserControl
         FormatToolbar.Background = t.ReaderBrush;
         FormatToolbar.BorderBrush = t.Line2Brush;
         ToolbarDivider1.Background = t.LineBrush;
-        foreach (var btn in new[] { BoldButton, ItalicButton, QuoteButton, BulletButton, SnippetButton, AttachButton })
+        ToolbarDivider2.Background = t.LineBrush;
+        ToolbarDivider3.Background = t.LineBrush;
+        ToolbarDivider4.Background = t.LineBrush;
+
+        foreach (var btn in new[]
+        {
+            BoldButton, ItalicButton, UnderlineButton, StrikeButton,
+            ColorButton, HighlightButton, HeadingButton, LinkButton,
+            BulletButton, NumberedButton, QuoteButton, ClearFormatButton,
+            InlineImageButton, SnippetButton, AttachButton,
+        })
         {
             btn.Background = t.TransparentBrush;
             btn.Foreground = t.Text2Brush;
@@ -466,16 +521,37 @@ public sealed partial class ComposeView : UserControl
         StyleSecondaryButton(DiscardButton, t);
         ApplyRemindButtonTheme(t);
 
-        SuggestionsOverlay.Background = t.RaiseBrush;
-        SuggestionsOverlay.BorderBrush = t.LineBrush;
+        if (themeSwitchedWhileOpen && _model is not null && _draft is not null)
+        {
+            ReloadBodyPreservingCaret(t);
+        }
 
         if (_draft is not null)
         {
             RefreshAttachmentStrip();
         }
-        if (SuggestionsOverlay.Visibility == Visibility.Visible)
+        RefreshFormatToolbarState();
+    }
+
+    private GraphiteTheme ActiveTheme => _themeStore?.Active ?? GraphiteTheme.Dark;
+
+    private void ReloadBodyPreservingCaret(GraphiteTheme newTheme)
+    {
+        if (_model is null || _draft is null) return;
+        var prevTheme = newTheme.IsDark ? GraphiteTheme.Light : GraphiteTheme.Dark;
+        string serialized = _bridge.SerializeBody(BodyRichEditBox, _model.Core, prevTheme);
+        int selStart = BodyRichEditBox.Document.Selection.StartPosition;
+        int selEnd = BodyRichEditBox.Document.Selection.EndPosition;
+
+        _suppressSync = true;
+        try
         {
-            RenderSuggestions();
+            _bridge.LoadBody(BodyRichEditBox, _model.Core, serialized, newTheme);
+            BodyRichEditBox.Document.Selection.SetRange(selStart, selEnd);
+        }
+        finally
+        {
+            _suppressSync = false;
         }
     }
 
@@ -493,6 +569,24 @@ public sealed partial class ComposeView : UserControl
         box.Resources["TextControlForeground"] = t.TextBrush;
         box.Resources["TextControlForegroundPointerOver"] = t.TextBrush;
         box.Resources["TextControlForegroundFocused"] = t.TextBrush;
+    }
+
+    private static void StyleBorderlessRichEditBox(RichEditBox box, GraphiteTheme t)
+    {
+        box.Background = t.TransparentBrush;
+        box.Foreground = t.TextBrush;
+        box.Resources["TextControlBackground"] = t.TransparentBrush;
+        box.Resources["TextControlBackgroundPointerOver"] = t.TransparentBrush;
+        box.Resources["TextControlBackgroundFocused"] = t.TransparentBrush;
+        box.Resources["TextControlBorderBrush"] = t.TransparentBrush;
+        box.Resources["TextControlBorderBrushPointerOver"] = t.TransparentBrush;
+        box.Resources["TextControlBorderBrushFocused"] = t.TransparentBrush;
+        box.Resources["TextControlForeground"] = t.TextBrush;
+        box.Resources["TextControlForegroundPointerOver"] = t.TextBrush;
+        box.Resources["TextControlForegroundFocused"] = t.TextBrush;
+        box.Resources["TextControlPlaceholderForeground"] = t.Text3Brush;
+        box.Resources["TextControlPlaceholderForegroundPointerOver"] = t.Text3Brush;
+        box.Resources["TextControlPlaceholderForegroundFocused"] = t.Text3Brush;
     }
 
     private static void StyleSecondaryButton(Button btn, GraphiteTheme t)
@@ -524,33 +618,16 @@ public sealed partial class ComposeView : UserControl
 
         if (string.IsNullOrWhiteSpace(data.To))
         {
-            ToBox.Focus(FocusState.Programmatic);
-            ToBox.SelectionStart = ToBox.Text.Length;
-            ToBox.SelectionLength = 0;
+            ToChipInput.FocusInput();
             return;
         }
 
-        BodyTextBox.Focus(FocusState.Programmatic);
-        int caret = 0;
-        if (_model is not null && !string.IsNullOrEmpty(data.Body))
+        BodyRichEditBox.Focus(FocusState.Programmatic);
+        if (_model is not null)
         {
-            try
-            {
-                string written = ComposeHelpers.NormalizeLineEndings(_model.Core.Written(data.Body, data.AccountId));
-                if (!string.IsNullOrEmpty(written))
-                {
-                    string bodyText = ComposeHelpers.NormalizeLineEndings(BodyTextBox.Text);
-                    int idx = bodyText.IndexOf(written, StringComparison.Ordinal);
-                    if (idx >= 0)
-                    {
-                        caret = Math.Min(bodyText.Length, idx + written.Length);
-                    }
-                }
-            }
-            catch { }
+            _bridge.FocusAfterWritten(BodyRichEditBox, _model.Core, data.Body, data.AccountId);
         }
-        BodyTextBox.SelectionStart = caret;
-        BodyTextBox.SelectionLength = 0;
+        RefreshFormatToolbarState();
     }
 
     private void PopulateSenders(ComposeData data)
@@ -635,7 +712,7 @@ public sealed partial class ComposeView : UserControl
             RemindButtonText.Text = "Remind";
         }
 
-        ApplyRemindButtonTheme(_themeStore?.Active ?? GraphiteTheme.Dark);
+        ApplyRemindButtonTheme(ActiveTheme);
     }
 
     private void ShowError(string message)
@@ -650,18 +727,41 @@ public sealed partial class ComposeView : UserControl
         ErrorBanner.Visibility = Visibility.Collapsed;
     }
 
+    private void HideAllSuggestions()
+    {
+        ToChipInput.HideSuggestions();
+        CcChipInput.HideSuggestions();
+        BccChipInput.HideSuggestions();
+    }
+
+    private void CommitAllPendingRecipients()
+    {
+        _suppressSync = true;
+        try
+        {
+            ToChipInput.CommitPendingInput();
+            CcChipInput.CommitPendingInput();
+            BccChipInput.CommitPendingInput();
+        }
+        finally
+        {
+            _suppressSync = false;
+        }
+    }
+
     // MARK: - Field Sync & Debounced Autosave
 
     private void SyncFieldsToDraft()
     {
-        if (_draft is null) return;
+        if (_draft is null || _model is null) return;
+        string body = _bridge.SerializeBody(BodyRichEditBox, _model.Core, ActiveTheme);
         _draft = _draft with
         {
-            To = ToBox.Text ?? "",
-            Cc = CcBox.Text ?? "",
-            Bcc = BccBox.Text ?? "",
+            To = ToChipInput.AddressesText,
+            Cc = CcChipInput.AddressesText,
+            Bcc = BccChipInput.AddressesText,
             Subject = SubjectBox.Text ?? "",
-            Body = ComposeHelpers.NormalizeLineEndings(BodyTextBox.Text),
+            Body = body,
         };
     }
 
@@ -707,7 +807,7 @@ public sealed partial class ComposeView : UserControl
     private void CloseInternal()
     {
         _autosaveTimer?.Stop();
-        HideSuggestions();
+        HideAllSuggestions();
         _draft = null;
         _scheduledAt = null;
         _scheduledLabel = null;
@@ -725,6 +825,7 @@ public sealed partial class ComposeView : UserControl
         if (_model is null || _draft is null) return;
 
         _autosaveTimer?.Stop();
+        CommitAllPendingRecipients();
         SyncFieldsToDraft();
         HideError();
 
@@ -754,7 +855,6 @@ public sealed partial class ComposeView : UserControl
         }
         catch (Exception ex)
         {
-            // Keep compose open so the user can fix recipients, subject, or attachments.
             ShowError(ex.Message);
         }
     }
@@ -780,221 +880,258 @@ public sealed partial class ComposeView : UserControl
         }
     }
 
-    // MARK: - Recipient Autocomplete
+    // MARK: - WYSIWYG Formatting Toolbar & Link Dialog
 
-    private void RefreshSuggestions(TextBox box)
+    private void RunBodyFormat(Action<Core> action)
     {
-        if (_model is null || _draft is null || _suggestionsDismissed)
-        {
-            HideSuggestions();
-            return;
-        }
-
-        string token = ComposeHelpers.CurrentRecipientToken(box.Text);
-        if (string.IsNullOrEmpty(token))
-        {
-            HideSuggestions();
-            return;
-        }
-
-        try
-        {
-            string allRecipients = ComposeHelpers.JoinRecipients(ToBox.Text, CcBox.Text, BccBox.Text);
-            _suggestions = _model.Core.SuggestAddresses(token, _draft.AccountId, allRecipients);
-        }
-        catch
-        {
-            _suggestions = [];
-        }
-
-        if (_suggestions.Length == 0)
-        {
-            HideSuggestions();
-            return;
-        }
-
-        _activeRecipientBox = box;
-        _selectedSuggestionIndex = 0;
-        PositionSuggestionsUnder(box);
-        RenderSuggestions();
-        SuggestionsOverlay.Visibility = Visibility.Visible;
-    }
-
-    private void PositionSuggestionsUnder(TextBox box)
-    {
-        try
-        {
-            var transform = box.TransformToVisual(ComposeRootGrid);
-            Point origin = transform.TransformPoint(new Point(0, box.ActualHeight + 2));
-            double maxLeft = Math.Max(0, ComposeRootGrid.ActualWidth - SuggestionsOverlay.Width - 16);
-            double left = Math.Clamp(origin.X, 0, maxLeft);
-            SuggestionsOverlay.Margin = new Thickness(left, origin.Y, 0, 0);
-        }
-        catch { }
-    }
-
-    private void RenderSuggestions()
-    {
-        var t = _themeStore?.Active ?? GraphiteTheme.Dark;
-        SuggestionsListPanel.Children.Clear();
-
-        int count = Math.Min(_suggestions.Length, 8);
-        for (int i = 0; i < count; i++)
-        {
-            var person = _suggestions[i];
-            bool selected = i == _selectedSuggestionIndex;
-
-            var rowGrid = new Grid { Height = 30, Padding = new Thickness(6, 0, 4, 0) };
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            if (selected)
-            {
-                var caret = new Polygon
-                {
-                    Points = [new Point(0, 0), new Point(5, 4), new Point(0, 8)],
-                    Fill = t.AccentBrush,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                };
-                rowGrid.Children.Add(caret);
-            }
-
-            var textStack = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            if (!string.IsNullOrWhiteSpace(person.Name))
-            {
-                textStack.Children.Add(new TextBlock
-                {
-                    Text = person.Name,
-                    FontSize = 12.5,
-                    FontWeight = FontWeights.Medium,
-                    Foreground = t.TextBrush,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxWidth = 155,
-                    VerticalAlignment = VerticalAlignment.Center,
-                });
-            }
-            textStack.Children.Add(new TextBlock
-            {
-                Text = person.Address,
-                FontSize = 12,
-                Foreground = t.Text3Brush,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            Grid.SetColumn(textStack, 1);
-            rowGrid.Children.Add(textStack);
-
-            var forgetBtn = new Button
-            {
-                Content = "×",
-                FontSize = 11,
-                Width = 22,
-                Height = 22,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(4),
-                BorderThickness = new Thickness(0),
-                Background = t.TransparentBrush,
-                Foreground = t.Text3Brush,
-                IsTabStop = false,
-                AllowFocusOnInteraction = false,
-            };
-            ToolTipService.SetToolTip(forgetBtn, $"Don't suggest {person.Address} until you write to it again");
-            var capturedAddr = person.Address;
-            forgetBtn.Click += (_, _) =>
-            {
-                try { _model?.Core.ForgetAddress(capturedAddr); } catch { }
-                if (_activeRecipientBox is not null)
-                {
-                    RefreshSuggestions(_activeRecipientBox);
-                }
-            };
-            Grid.SetColumn(forgetBtn, 2);
-            rowGrid.Children.Add(forgetBtn);
-
-            var pickBtn = new Button
-            {
-                Content = rowGrid,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(0),
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(5),
-                Background = selected ? t.FocusFillBrush : t.TransparentBrush,
-                IsTabStop = false,
-                AllowFocusOnInteraction = false,
-            };
-            var capturedPerson = person;
-            int capturedIndex = i;
-            pickBtn.PointerEntered += (_, _) =>
-            {
-                if (_selectedSuggestionIndex != capturedIndex)
-                {
-                    _selectedSuggestionIndex = capturedIndex;
-                    RenderSuggestions();
-                }
-            };
-            pickBtn.Click += (_, _) => AcceptSuggestion(capturedPerson);
-            SuggestionsListPanel.Children.Add(pickBtn);
-        }
-    }
-
-    private void AcceptSuggestion(PersonInfo person)
-    {
-        if (_activeRecipientBox is not { } box) return;
-
-        string updated = ComposeHelpers.AcceptRecipient(box.Text ?? "", person);
-        _suppressSync = true;
-        box.Text = updated;
-        box.SelectionStart = updated.Length;
-        box.SelectionLength = 0;
-        _suppressSync = false;
-
-        HideSuggestions();
+        if (_model is null) return;
+        BodyRichEditBox.Focus(FocusState.Programmatic);
+        action(_model.Core);
+        RefreshFormatToolbarState();
         OnDraftEdited();
-        box.Focus(FocusState.Programmatic);
     }
 
-    private void HideSuggestions()
+    private void RefreshFormatToolbarState()
     {
-        _suggestions = [];
-        _selectedSuggestionIndex = 0;
-        SuggestionsListPanel.Children.Clear();
-        SuggestionsOverlay.Visibility = Visibility.Collapsed;
+        var t = ActiveTheme;
+        if (_model is null || !IsOpen)
+        {
+            ColorIndicatorBar.Background = t.LineBrush;
+            HighlightIndicatorBar.Background = t.LineBrush;
+            return;
+        }
+
+        var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, t);
+
+        SetToolbarButtonActive(BoldButton, snap.Bold, t);
+        SetToolbarButtonActive(ItalicButton, snap.Italic, t);
+        SetToolbarButtonActive(UnderlineButton, snap.Underline, t);
+        SetToolbarButtonActive(StrikeButton, snap.Strike, t);
+        SetToolbarButtonActive(HeadingButton, snap.Heading, t);
+        SetToolbarButtonActive(LinkButton, snap.HasLink, t);
+        SetToolbarButtonActive(BulletButton, snap.LineKind == LineKind.Bullet, t);
+        SetToolbarButtonActive(NumberedButton, snap.LineKind == LineKind.Number, t);
+        SetToolbarButtonActive(QuoteButton, snap.LineKind == LineKind.Quote, t);
+
+        var choices = _bridge.GetChoices(_model.Core);
+        if (snap.Color is { } tc)
+        {
+            var match = choices.Colors.FirstOrDefault(c => c.Color == tc);
+            ColorIndicatorBar.Background = match is not null
+                ? new SolidColorBrush(RichBodyBridge.ParseHexColor(match.Hex, t.Text))
+                : t.LineBrush;
+        }
+        else
+        {
+            ColorIndicatorBar.Background = t.LineBrush;
+        }
+
+        if (snap.Highlight is { } th)
+        {
+            var match = choices.Highlights.FirstOrDefault(h => h.Highlight == th);
+            HighlightIndicatorBar.Background = match is not null
+                ? new SolidColorBrush(RichBodyBridge.ParseHexColor(match.Hex, t.Line))
+                : t.LineBrush;
+        }
+        else
+        {
+            HighlightIndicatorBar.Background = t.LineBrush;
+        }
     }
 
-    // MARK: - Formatting, Snippets & Attachments
-
-    private void ApplyInlineFormat(string marker)
+    private static void SetToolbarButtonActive(Button btn, bool active, GraphiteTheme t)
     {
-        string normalized = ComposeHelpers.NormalizeLineEndings(BodyTextBox.Text);
-        var (text, selStart, selLength) = ComposeHelpers.ToggleInlineMarker(
-            normalized,
-            BodyTextBox.SelectionStart,
-            BodyTextBox.SelectionLength,
-            marker);
-
-        ApplyBodyEdit(text, selStart, selLength);
+        btn.Background = active ? t.FocusFillBrush : t.TransparentBrush;
+        btn.Foreground = active ? t.TextBrush : t.Text2Brush;
     }
 
-    private void ApplyLineFormat(string prefix, string[] removablePrefixes)
+    private async Task ShowLinkDialogAsync()
     {
-        string normalized = ComposeHelpers.NormalizeLineEndings(BodyTextBox.Text);
-        var (text, selStart, selLength) = ComposeHelpers.ToggleLinePrefix(
-            normalized,
-            BodyTextBox.SelectionStart,
-            BodyTextBox.SelectionLength,
-            prefix,
-            removablePrefixes);
+        if (_model is null || XamlRoot is null || _isDialogOpen) return;
 
-        ApplyBodyEdit(text, selStart, selLength);
+        var t = ActiveTheme;
+        var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, t);
+        string selectedText = _bridge.GetSelectedVisibleText(BodyRichEditBox);
+        string initialUrl = snap.LinkUrl ?? "";
+        if (string.IsNullOrEmpty(initialUrl) &&
+            (selectedText.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+             selectedText.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+        {
+            initialUrl = selectedText;
+        }
+
+        var urlBox = new TextBox
+        {
+            Header = "Address",
+            PlaceholderText = "https://example.com",
+            Text = initialUrl,
+            FontSize = 13,
+        };
+        var textBox = new TextBox
+        {
+            Header = "Text to display (optional)",
+            PlaceholderText = "Link label",
+            Text = selectedText,
+            FontSize = 13,
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(urlBox);
+        panel.Children.Add(textBox);
+
+        var dialog = new ContentDialog
+        {
+            Title = snap.HasLink ? "Edit Link" : "Insert Link",
+            Content = panel,
+            PrimaryButtonText = snap.HasLink ? "Update" : "Insert",
+            SecondaryButtonText = snap.HasLink ? "Remove" : "",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = t.IsDark ? ElementTheme.Dark : ElementTheme.Light,
+        };
+
+        _isDialogOpen = true;
+        ContentDialogResult result;
+        try
+        {
+            result = await dialog.ShowAsync();
+        }
+        finally
+        {
+            _isDialogOpen = false;
+        }
+
+        if (result == ContentDialogResult.Primary)
+        {
+            string url = (urlBox.Text ?? "").Trim();
+            if (!string.IsNullOrEmpty(url))
+            {
+                _bridge.ApplyLink(BodyRichEditBox, url, textBox.Text, t);
+                OnDraftEdited();
+            }
+        }
+        else if (result == ContentDialogResult.Secondary && snap.HasLink)
+        {
+            _bridge.RemoveLinkAtSelection(BodyRichEditBox, t);
+            OnDraftEdited();
+        }
+
+        BodyRichEditBox.Focus(FocusState.Programmatic);
+        RefreshFormatToolbarState();
     }
+
+    private void PopulateColorSwatches()
+    {
+        ColorSwatchesPanel.Children.Clear();
+        if (_model is null) return;
+        var t = ActiveTheme;
+        var choices = _bridge.GetChoices(_model.Core);
+        var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, t);
+
+        ColorSwatchesPanel.Children.Add(BuildSwatchButton(
+            label: "Default text color",
+            fill: null,
+            selected: snap.Color is null,
+            theme: t,
+            onPick: () =>
+            {
+                ColorFlyout.Hide();
+                RunBodyFormat(core => _bridge.SetTextColor(BodyRichEditBox, core, null, ActiveTheme));
+            }));
+
+        foreach (var choice in choices.Colors)
+        {
+            var captured = choice.Color;
+            ColorSwatchesPanel.Children.Add(BuildSwatchButton(
+                label: captured.ToString(),
+                fill: RichBodyBridge.ParseHexColor(choice.Hex, t.Text),
+                selected: snap.Color == captured,
+                theme: t,
+                onPick: () =>
+                {
+                    ColorFlyout.Hide();
+                    RunBodyFormat(core => _bridge.SetTextColor(BodyRichEditBox, core, captured, ActiveTheme));
+                }));
+        }
+    }
+
+    private void PopulateHighlightSwatches()
+    {
+        HighlightSwatchesPanel.Children.Clear();
+        if (_model is null) return;
+        var t = ActiveTheme;
+        var choices = _bridge.GetChoices(_model.Core);
+        var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, t);
+
+        HighlightSwatchesPanel.Children.Add(BuildSwatchButton(
+            label: "No highlight",
+            fill: null,
+            selected: snap.Highlight is null,
+            theme: t,
+            onPick: () =>
+            {
+                HighlightFlyout.Hide();
+                RunBodyFormat(core => _bridge.SetHighlight(BodyRichEditBox, core, null, ActiveTheme));
+            }));
+
+        foreach (var choice in choices.Highlights)
+        {
+            var captured = choice.Highlight;
+            HighlightSwatchesPanel.Children.Add(BuildSwatchButton(
+                label: captured.ToString(),
+                fill: RichBodyBridge.ParseHexColor(choice.Hex, t.Line),
+                selected: snap.Highlight == captured,
+                theme: t,
+                onPick: () =>
+                {
+                    HighlightFlyout.Hide();
+                    RunBodyFormat(core => _bridge.SetHighlight(BodyRichEditBox, core, captured, ActiveTheme));
+                }));
+        }
+    }
+
+    private static Button BuildSwatchButton(string label, Color? fill, bool selected, GraphiteTheme theme, Action onPick)
+    {
+        var dot = new Border
+        {
+            Width = 18,
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Background = fill is { } c ? new SolidColorBrush(c) : theme.ReaderBrush,
+            BorderBrush = selected ? theme.TextBrush : theme.LineBrush,
+            BorderThickness = new Thickness(selected ? 2 : 1),
+        };
+        if (fill is null)
+        {
+            dot.Child = new TextBlock
+            {
+                Text = "×",
+                FontSize = 10,
+                Foreground = theme.Text3Brush,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+        }
+
+        var btn = new Button
+        {
+            Content = dot,
+            Width = 24,
+            Height = 24,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(0),
+            Background = theme.TransparentBrush,
+            IsTabStop = false,
+            AllowFocusOnInteraction = false,
+        };
+        ToolTipService.SetToolTip(btn, label);
+        btn.Click += (_, _) => onPick();
+        return btn;
+    }
+
+    // MARK: - Snippets, Inline Images (Paste / Drop / Pick) & Attachments
 
     private void InsertSnippet(SnippetInfo snippet)
     {
@@ -1011,24 +1148,151 @@ public sealed partial class ComposeView : UserControl
             expanded = ComposeHelpers.NormalizeLineEndings(snippet.Body);
         }
 
-        string current = ComposeHelpers.NormalizeLineEndings(BodyTextBox.Text);
-        int start = Math.Clamp(BodyTextBox.SelectionStart, 0, current.Length);
-        int len = Math.Clamp(BodyTextBox.SelectionLength, 0, current.Length - start);
-
-        string updated = current[..start] + expanded + current[(start + len)..];
-        ApplyBodyEdit(updated, start + expanded.Length, 0);
+        _bridge.InsertBodyAtSelection(BodyRichEditBox, _model.Core, expanded, ActiveTheme);
+        OnDraftEdited();
+        BodyRichEditBox.Focus(FocusState.Programmatic);
+        RefreshFormatToolbarState();
     }
 
-    private void ApplyBodyEdit(string updatedText, int selStart, int selLength)
+    private async Task PickAndInsertInlineImageAsync()
     {
-        _suppressSync = true;
-        BodyTextBox.Text = updatedText;
-        BodyTextBox.SelectionStart = Math.Clamp(selStart, 0, updatedText.Length);
-        BodyTextBox.SelectionLength = Math.Clamp(selLength, 0, Math.Max(0, updatedText.Length - selStart));
-        _suppressSync = false;
+        if (_model is null || _draft is null || _getWindowHandle is null) return;
 
-        OnDraftEdited();
-        BodyTextBox.Focus(FocusState.Programmatic);
+        try
+        {
+            var picker = new FileOpenPicker
+            {
+                SuggestedStartLocation = PickerLocationId.PicturesLibrary,
+                ViewMode = PickerViewMode.Thumbnail,
+            };
+            foreach (string ext in new[] { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff" })
+            {
+                picker.FileTypeFilter.Add(ext);
+            }
+            InitializeWithWindow.Initialize(picker, _getWindowHandle());
+
+            var files = await picker.PickMultipleFilesAsync();
+            if (files is null || files.Count == 0 || _draft is null) return;
+
+            foreach (var file in files)
+            {
+                await _bridge.InsertImageFileAsync(BodyRichEditBox, file);
+            }
+
+            OnDraftEdited();
+            BodyRichEditBox.Focus(FocusState.Programmatic);
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Couldn't insert image: {ex.Message}");
+        }
+    }
+
+    private async Task HandleClipboardBitmapAsync(DataPackageView data)
+    {
+        try
+        {
+            var bitmapRef = await data.GetBitmapAsync();
+            if (bitmapRef is null) return;
+            await _bridge.InsertClipboardBitmapAsync(BodyRichEditBox, bitmapRef, "Pasted image.png");
+            OnDraftEdited();
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Couldn't paste image: {ex.Message}");
+        }
+    }
+
+    private async Task HandleClipboardBitmapOrTextAsync(DataPackageView data)
+    {
+        try
+        {
+            string text = (await data.GetTextAsync() ?? "").Trim();
+            bool justALink = !string.IsNullOrEmpty(text) &&
+                             !text.Any(char.IsWhiteSpace) &&
+                             (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                              text.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+
+            if (string.IsNullOrEmpty(text) || justALink)
+            {
+                await HandleClipboardBitmapAsync(data);
+                return;
+            }
+
+            // Paste clean plain text when clipboard carries both text and a screenshot preview (e.g. spreadsheets).
+            var sel = BodyRichEditBox.Document.Selection;
+            sel.SetText(TextSetOptions.None, ComposeHelpers.NormalizeLineEndings(text));
+            int end = sel.EndPosition;
+            sel.SetRange(end, end);
+            OnDraftEdited();
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Couldn't paste clipboard content: {ex.Message}");
+        }
+    }
+
+    private async Task HandleStorageItemsAsync(DataPackageView data)
+    {
+        if (_draft is null) return;
+        try
+        {
+            var items = await data.GetStorageItemsAsync();
+            if (items is null || items.Count == 0) return;
+
+            var attachList = new List<StorageFile>();
+            bool insertedInline = false;
+
+            foreach (var item in items)
+            {
+                if (item is not StorageFile file) continue;
+                if (ComposeHelpers.IsImageExtension(file.Name))
+                {
+                    await _bridge.InsertImageFileAsync(BodyRichEditBox, file);
+                    insertedInline = true;
+                }
+                else
+                {
+                    attachList.Add(file);
+                }
+            }
+
+            if (attachList.Count > 0)
+            {
+                AddStorageFileAttachments(attachList);
+            }
+
+            if (insertedInline)
+            {
+                OnDraftEdited();
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowError($"Couldn't insert dropped files: {ex.Message}");
+        }
+    }
+
+    private void AddStorageFileAttachments(IEnumerable<StorageFile> files)
+    {
+        if (_draft is null) return;
+        var list = _draft.Attachments.ToList();
+        bool added = false;
+        foreach (var file in files)
+        {
+            if (list.Any(existing => string.Equals(existing.Path, file.Path, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            string mime = ComposeHelpers.GuessMimeType(file.Name, file.ContentType);
+            list.Add(new ComposeFile(file.Name, mime, file.Path));
+            added = true;
+        }
+
+        if (added)
+        {
+            _draft = _draft with { Attachments = list.ToArray() };
+            RefreshAttachmentStrip();
+            ScheduleAutosave();
+        }
     }
 
     private async Task AttachFilesAsync()
@@ -1048,23 +1312,7 @@ public sealed partial class ComposeView : UserControl
             var files = await picker.PickMultipleFilesAsync();
             if (files is null || files.Count == 0 || _draft is null) return;
 
-            var list = _draft.Attachments.ToList();
-            bool added = false;
-            foreach (var file in files)
-            {
-                if (list.Any(existing => string.Equals(existing.Path, file.Path, StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                string mime = ComposeHelpers.GuessMimeType(file.Name, file.ContentType);
-                list.Add(new ComposeFile(file.Name, mime, file.Path));
-                added = true;
-            }
-
-            if (added)
-            {
-                _draft = _draft with { Attachments = list.ToArray() };
-                RefreshAttachmentStrip();
-                ScheduleAutosave();
-            }
+            AddStorageFileAttachments(files);
         }
         catch (Exception ex)
         {
@@ -1092,7 +1340,7 @@ public sealed partial class ComposeView : UserControl
         }
 
         AttachmentStrip.Visibility = Visibility.Visible;
-        var t = _themeStore?.Active ?? GraphiteTheme.Dark;
+        var t = ActiveTheme;
         var missingPaths = new List<string>();
 
         for (int i = 0; i < _draft.Attachments.Length; i++)
@@ -1217,8 +1465,8 @@ public sealed partial class ComposeView : UserControl
 
     private async Task ShowCustomTimeDialogAsync(bool isSchedule)
     {
-        if (_model is null || XamlRoot is null) return;
-        var t = _themeStore?.Active ?? GraphiteTheme.Dark;
+        if (_model is null || XamlRoot is null || _isDialogOpen) return;
+        var t = ActiveTheme;
         var defaultTarget = DateTimeOffset.Now.Date.AddDays(1).AddHours(9);
 
         var naturalBox = new TextBox
@@ -1337,7 +1585,17 @@ public sealed partial class ComposeView : UserControl
             chosenLabel = ComposeHelpers.FormatWhen(dto, DateTimeOffset.Now);
         };
 
-        var result = await dialog.ShowAsync();
+        _isDialogOpen = true;
+        ContentDialogResult result;
+        try
+        {
+            result = await dialog.ShowAsync();
+        }
+        finally
+        {
+            _isDialogOpen = false;
+        }
+
         if (result != ContentDialogResult.Primary || chosenUnix <= 0) return;
 
         if (isSchedule)
@@ -1362,7 +1620,8 @@ public sealed partial class ComposeView : UserControl
 
         var chosen = _senders[idx];
         long? oldAccount = _draft.AccountId;
-        string updatedBody = ComposeHelpers.NormalizeLineEndings(BodyTextBox.Text);
+        var t = ActiveTheme;
+        string updatedBody = _bridge.SerializeBody(BodyRichEditBox, _model.Core, t);
 
         if (oldAccount != chosen.AccountId)
         {
@@ -1373,12 +1632,17 @@ public sealed partial class ComposeView : UserControl
             }
             catch { }
 
-            int caret = BodyTextBox.SelectionStart;
+            int caret = BodyRichEditBox.Document.Selection.StartPosition;
             _suppressSync = true;
-            BodyTextBox.Text = updatedBody;
-            BodyTextBox.SelectionStart = Math.Min(caret, updatedBody.Length);
-            BodyTextBox.SelectionLength = 0;
-            _suppressSync = false;
+            try
+            {
+                _bridge.LoadBody(BodyRichEditBox, _model.Core, updatedBody, t);
+                BodyRichEditBox.Document.Selection.SetRange(caret, caret);
+            }
+            finally
+            {
+                _suppressSync = false;
+            }
         }
 
         _draft = _draft with
@@ -1395,45 +1659,7 @@ public sealed partial class ComposeView : UserControl
     {
         _showCcBcc = true;
         UpdateCcBccVisibility();
-        CcBox.Focus(FocusState.Programmatic);
-    }
-
-    private void OnRecipientTextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_suppressSync) return;
-        _suggestionsDismissed = false;
-        OnDraftEdited();
-        if (sender is TextBox box && box.FocusState != FocusState.Unfocused)
-        {
-            RefreshSuggestions(box);
-        }
-    }
-
-    private void OnRecipientGotFocus(object sender, RoutedEventArgs e)
-    {
-        var t = _themeStore?.Active ?? GraphiteTheme.Dark;
-        if (ReferenceEquals(sender, ToBox)) ToRow.BorderBrush = t.AccentBrush;
-        else if (ReferenceEquals(sender, CcBox)) CcRow.BorderBrush = t.AccentBrush;
-        else if (ReferenceEquals(sender, BccBox)) BccRow.BorderBrush = t.AccentBrush;
-
-        if (sender is TextBox box)
-        {
-            _suggestionsDismissed = false;
-            RefreshSuggestions(box);
-        }
-    }
-
-    private void OnRecipientLostFocus(object sender, RoutedEventArgs e)
-    {
-        var t = _themeStore?.Active ?? GraphiteTheme.Dark;
-        if (ReferenceEquals(sender, ToBox)) ToRow.BorderBrush = t.Line2Brush;
-        else if (ReferenceEquals(sender, CcBox)) CcRow.BorderBrush = t.Line2Brush;
-        else if (ReferenceEquals(sender, BccBox)) BccRow.BorderBrush = t.Line2Brush;
-
-        if (ReferenceEquals(sender, _activeRecipientBox))
-        {
-            HideSuggestions();
-        }
+        CcChipInput.FocusInput();
     }
 
     private void OnSubjectTextChanged(object sender, TextChangedEventArgs e)
@@ -1443,19 +1669,110 @@ public sealed partial class ComposeView : UserControl
         UpdateHeaderTitle();
     }
 
+    private void OnSubjectPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Tab && !KeyRouter.IsKeyDown(VirtualKey.Shift) && !KeyRouter.IsKeyDown(VirtualKey.Control))
+        {
+            e.Handled = true;
+            BodyRichEditBox.Focus(FocusState.Programmatic);
+        }
+    }
+
     private void OnSubjectGotFocus(object sender, RoutedEventArgs e)
     {
-        SubjectRow.BorderBrush = (_themeStore?.Active ?? GraphiteTheme.Dark).AccentBrush;
+        SubjectRow.BorderBrush = ActiveTheme.AccentBrush;
     }
 
     private void OnSubjectLostFocus(object sender, RoutedEventArgs e)
     {
-        SubjectRow.BorderBrush = (_themeStore?.Active ?? GraphiteTheme.Dark).Line2Brush;
+        SubjectRow.BorderBrush = ActiveTheme.Line2Brush;
     }
 
-    private void OnBodyTextChanged(object sender, TextChangedEventArgs e)
+    private void OnBodyTextChanged(object sender, RoutedEventArgs e)
     {
+        if (_suppressSync) return;
         OnDraftEdited();
+        RefreshFormatToolbarState();
+    }
+
+    private void OnBodySelectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSync) return;
+        RefreshFormatToolbarState();
+    }
+
+    private void OnBodyPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_model is null) return;
+        bool ctrl = KeyRouter.IsKeyDown(VirtualKey.Control);
+        bool alt = KeyRouter.IsKeyDown(VirtualKey.Menu);
+        if (ctrl || alt) return;
+
+        bool shift = KeyRouter.IsKeyDown(VirtualKey.Shift);
+        if (e.Key is VirtualKey.Enter or VirtualKey.Tab or VirtualKey.Back)
+        {
+            if (_bridge.HandleListKey(BodyRichEditBox, _model.Core, e.Key, shift, ActiveTheme))
+            {
+                e.Handled = true;
+                RefreshFormatToolbarState();
+                OnDraftEdited();
+            }
+        }
+    }
+
+    private void OnBodyPaste(object sender, TextControlPasteEventArgs e)
+    {
+        try
+        {
+            var content = Clipboard.GetContent();
+            if (content.Contains(StandardDataFormats.StorageItems))
+            {
+                e.Handled = true;
+                _ = HandleStorageItemsAsync(content);
+                return;
+            }
+
+            if (content.Contains(StandardDataFormats.Bitmap))
+            {
+                e.Handled = true;
+                if (!content.Contains(StandardDataFormats.Text))
+                {
+                    _ = HandleClipboardBitmapAsync(content);
+                }
+                else
+                {
+                    _ = HandleClipboardBitmapOrTextAsync(content);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void OnComposeDragOver(object sender, DragEventArgs e)
+    {
+        if (!IsOpen) return;
+        if (e.DataView.Contains(StandardDataFormats.StorageItems) || e.DataView.Contains(StandardDataFormats.Bitmap))
+        {
+            e.AcceptedOperation = DataPackageOperation.Copy;
+            e.DragUIOverride.Caption = "Insert image or attach file";
+            e.DragUIOverride.IsCaptionVisible = true;
+            e.Handled = true;
+        }
+    }
+
+    private void OnComposeDrop(object sender, DragEventArgs e)
+    {
+        if (!IsOpen) return;
+        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            e.Handled = true;
+            _ = HandleStorageItemsAsync(e.DataView);
+        }
+        else if (e.DataView.Contains(StandardDataFormats.Bitmap))
+        {
+            e.Handled = true;
+            _ = HandleClipboardBitmapAsync(e.DataView);
+        }
     }
 
     private void OnClearScheduleClick(object sender, RoutedEventArgs e)
@@ -1473,10 +1790,29 @@ public sealed partial class ComposeView : UserControl
         UpdateScheduleAndReminderUi();
     }
 
-    private void OnBoldClick(object sender, RoutedEventArgs e) => ApplyInlineFormat("**");
-    private void OnItalicClick(object sender, RoutedEventArgs e) => ApplyInlineFormat("*");
-    private void OnQuoteClick(object sender, RoutedEventArgs e) => ApplyLineFormat("> ", ["> ", ">"]);
-    private void OnBulletListClick(object sender, RoutedEventArgs e) => ApplyLineFormat("- ", ["- ", "* ", "• "]);
+    private void OnBoldClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleBold(BodyRichEditBox, c));
+    private void OnItalicClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleItalic(BodyRichEditBox, c));
+    private void OnUnderlineClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleUnderline(BodyRichEditBox, c));
+    private void OnStrikeClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleStrike(BodyRichEditBox, c));
+    private void OnHeadingClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleHeading(BodyRichEditBox, c));
+    private void OnLinkClick(object sender, RoutedEventArgs e) => _ = ShowLinkDialogAsync();
+    private void OnBulletListClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleBlock(BodyRichEditBox, c, LineKind.Bullet, ActiveTheme));
+    private void OnNumberedListClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleBlock(BodyRichEditBox, c, LineKind.Number, ActiveTheme));
+    private void OnQuoteClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleBlock(BodyRichEditBox, c, LineKind.Quote, ActiveTheme));
+    private void OnClearFormatClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ClearFormatting(BodyRichEditBox, c, ActiveTheme));
+    private void OnInsertInlineImageClick(object sender, RoutedEventArgs e) => _ = PickAndInsertInlineImageAsync();
+
+    private void OnColorFlyoutOpening(object? sender, object e)
+    {
+        _openFlyoutCount++;
+        PopulateColorSwatches();
+    }
+
+    private void OnHighlightFlyoutOpening(object? sender, object e)
+    {
+        _openFlyoutCount++;
+        PopulateHighlightSwatches();
+    }
 
     private void OnAttachClick(object sender, RoutedEventArgs e) => _ = AttachFilesAsync();
     private void OnDismissErrorClick(object sender, RoutedEventArgs e) => HideError();

@@ -312,4 +312,192 @@ internal static class ComposeHelpers
             _ => "application/octet-stream",
         };
     }
+
+    public static bool IsImageExtension(string? pathOrName)
+    {
+        if (string.IsNullOrWhiteSpace(pathOrName)) return false;
+        string ext = Path.GetExtension(pathOrName).ToLowerInvariant();
+        return ext is ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".webp" or ".tif" or ".tiff";
+    }
+
+    public static bool IsMailNativeImageExtension(string? pathOrName)
+    {
+        if (string.IsNullOrWhiteSpace(pathOrName)) return false;
+        string ext = Path.GetExtension(pathOrName).ToLowerInvariant();
+        return ext is ".png" or ".jpg" or ".jpeg" or ".gif";
+    }
+
+    /// <summary>
+    /// Splits a comma/semicolon/newline-separated recipient list while respecting
+    /// quoted display names (e.g. `"Doe, Jane" &lt;jane@example.com&gt;`) and angle brackets.
+    /// </summary>
+    public static List<string> SplitAddressList(string? input)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(input)) return result;
+
+        var current = new System.Text.StringBuilder();
+        bool inQuotes = false;
+        int angleDepth = 0;
+
+        for (int i = 0; i < input.Length; i++)
+        {
+            char c = input[i];
+            if (c == '\\' && inQuotes && i + 1 < input.Length)
+            {
+                current.Append(c);
+                current.Append(input[++i]);
+                continue;
+            }
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+                current.Append(c);
+                continue;
+            }
+            if (!inQuotes)
+            {
+                if (c == '<') angleDepth++;
+                else if (c == '>' && angleDepth > 0) angleDepth--;
+                else if (angleDepth == 0 && (c == ',' || c == ';' || c == '\r' || c == '\n'))
+                {
+                    string item = current.ToString().Trim();
+                    if (!string.IsNullOrEmpty(item)) result.Add(item);
+                    current.Clear();
+                    continue;
+                }
+            }
+            current.Append(c);
+        }
+
+        string tail = current.ToString().Trim();
+        if (!string.IsNullOrEmpty(tail)) result.Add(tail);
+        return result;
+    }
+
+    /// <summary>
+    /// Checks whether <paramref name="input"/> contains an unquoted separator (comma, semicolon, or newline).
+    /// </summary>
+    public static bool ContainsUnquotedAddressSeparator(string? input)
+    {
+        if (string.IsNullOrEmpty(input)) return false;
+        bool inQuotes = false;
+        int angleDepth = 0;
+        for (int i = 0; i < input.Length; i++)
+        {
+            char c = input[i];
+            if (c == '\\' && inQuotes && i + 1 < input.Length)
+            {
+                i++;
+                continue;
+            }
+            if (c == '"') inQuotes = !inQuotes;
+            else if (!inQuotes)
+            {
+                if (c == '<') angleDepth++;
+                else if (c == '>' && angleDepth > 0) angleDepth--;
+                else if (angleDepth == 0 && (c == ',' || c == ';' || c == '\r' || c == '\n'))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Extracts a concise display label (name if present, else email address) and normalized tooltip
+    /// for a recipient chip entry like `"Jane Doe" &lt;jane@example.com&gt;` or `jane@example.com`.
+    /// </summary>
+    public static (string DisplayLabel, string Tooltip) ParseRecipientChipDisplay(string rawEntry)
+    {
+        string trimmed = rawEntry.Trim();
+        int lt = trimmed.LastIndexOf('<');
+        int gt = trimmed.LastIndexOf('>');
+        if (lt > 0 && gt > lt)
+        {
+            string name = trimmed[..lt].Trim();
+            string addr = trimmed[(lt + 1)..gt].Trim();
+            if (name.Length >= 2 && name[0] == '"' && name[^1] == '"')
+            {
+                name = name[1..^1].Replace("\\\"", "\"").Replace("\\\\", "\\");
+            }
+            string display = !string.IsNullOrWhiteSpace(name) ? name : addr;
+            string tooltip = !string.IsNullOrWhiteSpace(name) ? $"{name} <{addr}>" : addr;
+            return (display, tooltip);
+        }
+        return (trimmed, trimmed);
+    }
+
+    /// <summary>
+    /// Extracts the bare lowercase email address from an entry for duplicate comparison.
+    /// </summary>
+    public static string ExtractAddressKey(string rawEntry)
+    {
+        string trimmed = rawEntry.Trim();
+        int lt = trimmed.LastIndexOf('<');
+        int gt = trimmed.LastIndexOf('>');
+        if (lt >= 0 && gt > lt)
+        {
+            return trimmed[(lt + 1)..gt].Trim().ToLowerInvariant();
+        }
+        return trimmed.ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Synchronously reads pixel dimensions from PNG, GIF, or JPEG byte headers so inline
+    /// images can be inserted into RichEditBox without async layout jitter.
+    /// </summary>
+    public static (int Width, int Height) ReadImageDimensions(byte[] data)
+    {
+        if (data.Length >= 24 &&
+            data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47)
+        {
+            int w = (data[16] << 24) | (data[17] << 16) | (data[18] << 8) | data[19];
+            int h = (data[20] << 24) | (data[21] << 16) | (data[22] << 8) | data[23];
+            if (w > 0 && h > 0) return (w, h);
+        }
+
+        if (data.Length >= 10 &&
+            data[0] == (byte)'G' && data[1] == (byte)'I' && data[2] == (byte)'F')
+        {
+            int w = data[6] | (data[7] << 8);
+            int h = data[8] | (data[9] << 8);
+            if (w > 0 && h > 0) return (w, h);
+        }
+
+        if (data.Length >= 4 && data[0] == 0xFF && data[1] == 0xD8)
+        {
+            int i = 2;
+            while (i + 3 < data.Length)
+            {
+                if (data[i] != 0xFF)
+                {
+                    i++;
+                    continue;
+                }
+                while (i < data.Length && data[i] == 0xFF) i++;
+                if (i >= data.Length) break;
+
+                byte marker = data[i++];
+                if (marker is 0xD8 or 0xD9 or 0x01 || (marker >= 0xD0 && marker <= 0xD7))
+                    continue;
+                if (i + 1 >= data.Length) break;
+
+                int segLen = (data[i] << 8) | data[i + 1];
+                if (segLen < 2 || i + segLen > data.Length) break;
+
+                bool isSof = marker is 0xC0 or 0xC1 or 0xC2 or 0xC3 or 0xC5 or 0xC6 or 0xC7 or 0xC9 or 0xCA or 0xCB or 0xCD or 0xCE or 0xCF;
+                if (isSof && segLen >= 7 && i + 6 < data.Length)
+                {
+                    int h = (data[i + 3] << 8) | data[i + 4];
+                    int w = (data[i + 5] << 8) | data[i + 6];
+                    if (w > 0 && h > 0) return (w, h);
+                    break;
+                }
+
+                i += segLen;
+            }
+        }
+
+        return (320, 200);
+    }
 }

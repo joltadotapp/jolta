@@ -2,9 +2,13 @@
     x:Class="Jolta.Compose.ComposeView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Jolta.Compose"
     Visibility="Collapsed">
 
-    <Grid x:Name="ComposeRootGrid">
+    <Grid x:Name="ComposeRootGrid"
+          AllowDrop="True"
+          DragOver="OnComposeDragOver"
+          Drop="OnComposeDrop">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -61,72 +65,52 @@
             </Grid>
 
             <!-- To -->
-            <Grid x:Name="ToRow" Height="38" BorderThickness="0,0,0,1">
+            <Grid x:Name="ToRow" MinHeight="38" BorderThickness="0,0,0,1">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="56" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="ToLabel" Text="To" FontSize="12.5" VerticalAlignment="Center" />
-                <TextBox x:Name="ToBox"
-                         Grid.Column="1"
-                         PlaceholderText="Recipients (comma-separated)"
-                         FontSize="13"
-                         BorderThickness="0"
-                         Padding="0,6"
-                         VerticalAlignment="Center"
-                         TextChanged="OnRecipientTextChanged"
-                         GotFocus="OnRecipientGotFocus"
-                         LostFocus="OnRecipientLostFocus" />
+                <TextBlock x:Name="ToLabel" Text="To" FontSize="12.5" VerticalAlignment="Top" Margin="0,10,0,0" />
+                <local:RecipientChipInput x:Name="ToChipInput"
+                                          Grid.Column="1"
+                                          PlaceholderText="Add recipients…" />
                 <Button x:Name="CcBccToggleButton"
                         Grid.Column="2"
                         Content="Cc Bcc"
                         FontSize="11.5"
                         Height="24"
                         Padding="8,0"
+                        Margin="6,7,0,0"
                         CornerRadius="4"
                         BorderThickness="0"
-                        VerticalAlignment="Center"
+                        VerticalAlignment="Top"
                         IsTabStop="False"
                         Click="OnShowCcBccClick" />
             </Grid>
 
             <!-- Cc (collapsible) -->
-            <Grid x:Name="CcRow" Height="38" BorderThickness="0,0,0,1" Visibility="Collapsed">
+            <Grid x:Name="CcRow" MinHeight="38" BorderThickness="0,0,0,1" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="56" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="CcLabel" Text="Cc" FontSize="12.5" VerticalAlignment="Center" />
-                <TextBox x:Name="CcBox"
-                         Grid.Column="1"
-                         PlaceholderText="Cc"
-                         FontSize="13"
-                         BorderThickness="0"
-                         Padding="0,6"
-                         VerticalAlignment="Center"
-                         TextChanged="OnRecipientTextChanged"
-                         GotFocus="OnRecipientGotFocus"
-                         LostFocus="OnRecipientLostFocus" />
+                <TextBlock x:Name="CcLabel" Text="Cc" FontSize="12.5" VerticalAlignment="Top" Margin="0,10,0,0" />
+                <local:RecipientChipInput x:Name="CcChipInput"
+                                          Grid.Column="1"
+                                          PlaceholderText="Cc" />
             </Grid>
 
             <!-- Bcc (collapsible) -->
-            <Grid x:Name="BccRow" Height="38" BorderThickness="0,0,0,1" Visibility="Collapsed">
+            <Grid x:Name="BccRow" MinHeight="38" BorderThickness="0,0,0,1" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="56" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="BccLabel" Text="Bcc" FontSize="12.5" VerticalAlignment="Center" />
-                <TextBox x:Name="BccBox"
-                         Grid.Column="1"
-                         PlaceholderText="Bcc"
-                         FontSize="13"
-                         BorderThickness="0"
-                         Padding="0,6"
-                         VerticalAlignment="Center"
-                         TextChanged="OnRecipientTextChanged"
-                         GotFocus="OnRecipientGotFocus"
-                         LostFocus="OnRecipientLostFocus" />
+                <TextBlock x:Name="BccLabel" Text="Bcc" FontSize="12.5" VerticalAlignment="Top" Margin="0,10,0,0" />
+                <local:RecipientChipInput x:Name="BccChipInput"
+                                          Grid.Column="1"
+                                          PlaceholderText="Bcc" />
             </Grid>
 
             <!-- Subject -->
@@ -144,6 +128,7 @@
                          Padding="0,6"
                          VerticalAlignment="Center"
                          TextChanged="OnSubjectTextChanged"
+                         PreviewKeyDown="OnSubjectPreviewKeyDown"
                          GotFocus="OnSubjectGotFocus"
                          LostFocus="OnSubjectLostFocus" />
             </Grid>
@@ -195,96 +180,239 @@
             </Grid>
         </StackPanel>
 
-        <!-- Formatting, Snippets & Attachment toolbar -->
+        <!-- Graphite WYSIWYG Formatting, Inline Image, Snippets & Attachment toolbar -->
         <Grid x:Name="FormatToolbar" Grid.Row="2" Height="36" Padding="18,0,18,0" BorderThickness="0,0,0,1">
-            <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                <Button x:Name="BoldButton"
-                        Content="B"
-                        FontSize="12.5"
-                        FontWeight="Bold"
-                        Width="28"
-                        Height="26"
-                        Padding="0"
-                        CornerRadius="5"
-                        BorderThickness="0"
-                        IsTabStop="False"
-                        AllowFocusOnInteraction="False"
-                        ToolTipService.ToolTip="Bold (Ctrl+B)"
-                        Click="OnBoldClick" />
-                <Button x:Name="ItalicButton"
-                        Content="I"
-                        FontSize="12.5"
-                        FontStyle="Italic"
-                        Width="28"
-                        Height="26"
-                        Padding="0"
-                        CornerRadius="5"
-                        BorderThickness="0"
-                        IsTabStop="False"
-                        AllowFocusOnInteraction="False"
-                        ToolTipService.ToolTip="Italic (Ctrl+I)"
-                        Click="OnItalicClick" />
-                <Button x:Name="QuoteButton"
-                        FontSize="12"
-                        Width="28"
-                        Height="26"
-                        Padding="0"
-                        CornerRadius="5"
-                        BorderThickness="0"
-                        IsTabStop="False"
-                        AllowFocusOnInteraction="False"
-                        ToolTipService.ToolTip="Quote"
-                        Click="OnQuoteClick">
-                    <TextBlock Text="&#xE9AA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                </Button>
-                <Button x:Name="BulletButton"
-                        FontSize="12"
-                        Width="28"
-                        Height="26"
-                        Padding="0"
-                        CornerRadius="5"
-                        BorderThickness="0"
-                        IsTabStop="False"
-                        AllowFocusOnInteraction="False"
-                        ToolTipService.ToolTip="Bullet list (Ctrl+Shift+8)"
-                        Click="OnBulletListClick">
-                    <TextBlock Text="&#xE8FD;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                </Button>
+            <ScrollViewer HorizontalScrollMode="Auto"
+                          HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollMode="Disabled"
+                          VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <!-- Inline styles: Bold, Italic, Underline, Strikethrough -->
+                    <Button x:Name="BoldButton"
+                            Content="B"
+                            FontSize="12.5"
+                            FontWeight="Bold"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Bold (Ctrl+B)"
+                            Click="OnBoldClick" />
+                    <Button x:Name="ItalicButton"
+                            Content="I"
+                            FontSize="12.5"
+                            FontStyle="Italic"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Italic (Ctrl+I)"
+                            Click="OnItalicClick" />
+                    <Button x:Name="UnderlineButton"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Underline (Ctrl+U)"
+                            Click="OnUnderlineClick">
+                        <TextBlock Text="U" FontSize="12.5" TextDecorations="Underline" />
+                    </Button>
+                    <Button x:Name="StrikeButton"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Strikethrough (Ctrl+Shift+X)"
+                            Click="OnStrikeClick">
+                        <TextBlock Text="S" FontSize="12.5" TextDecorations="Strikethrough" />
+                    </Button>
 
-                <Border x:Name="ToolbarDivider1" Width="1" Height="16" Margin="6,0" />
+                    <Border x:Name="ToolbarDivider1" Width="1" Height="16" Margin="5,0" />
 
-                <Button x:Name="SnippetButton"
-                        Height="26"
-                        Padding="8,0"
-                        CornerRadius="5"
-                        BorderThickness="0"
-                        IsTabStop="False"
-                        AllowFocusOnInteraction="False"
-                        ToolTipService.ToolTip="Insert snippet">
-                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                        <TextBlock Text="&#xE8D2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" VerticalAlignment="Center" />
-                        <TextBlock Text="Snippet" FontSize="12" VerticalAlignment="Center" />
-                    </StackPanel>
-                    <Button.Flyout>
-                        <MenuFlyout x:Name="SnippetMenuFlyout" Opening="OnSnippetFlyoutOpening" Closed="OnFlyoutClosed" />
-                    </Button.Flyout>
-                </Button>
+                    <!-- Text color & highlight swatches -->
+                    <Button x:Name="ColorButton"
+                            Width="28"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Text color">
+                        <StackPanel Spacing="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <TextBlock Text="A" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            <Border x:Name="ColorIndicatorBar" Width="14" Height="2.5" CornerRadius="1" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <Flyout x:Name="ColorFlyout" Opening="OnColorFlyoutOpening" Closed="OnFlyoutClosed">
+                                <StackPanel x:Name="ColorSwatchesPanel" Orientation="Horizontal" Spacing="4" />
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
 
-                <Button x:Name="AttachButton"
-                        Height="26"
-                        Padding="8,0"
-                        CornerRadius="5"
-                        BorderThickness="0"
-                        IsTabStop="False"
-                        AllowFocusOnInteraction="False"
-                        ToolTipService.ToolTip="Attach file (Ctrl+Shift+A)"
-                        Click="OnAttachClick">
-                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                        <TextBlock Text="&#xE723;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" VerticalAlignment="Center" />
-                        <TextBlock Text="Attach" FontSize="12" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-            </StackPanel>
+                    <Button x:Name="HighlightButton"
+                            Width="28"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Highlight">
+                        <StackPanel Spacing="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <TextBlock Text="&#xE7E6;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" HorizontalAlignment="Center" />
+                            <Border x:Name="HighlightIndicatorBar" Width="14" Height="2.5" CornerRadius="1" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <Flyout x:Name="HighlightFlyout" Opening="OnHighlightFlyoutOpening" Closed="OnFlyoutClosed">
+                                <StackPanel x:Name="HighlightSwatchesPanel" Orientation="Horizontal" Spacing="4" />
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+
+                    <Border x:Name="ToolbarDivider2" Width="1" Height="16" Margin="5,0" />
+
+                    <!-- Heading & Link -->
+                    <Button x:Name="HeadingButton"
+                            Content="H"
+                            FontSize="12.5"
+                            FontWeight="SemiBold"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Toggle Heading"
+                            Click="OnHeadingClick" />
+
+                    <Button x:Name="LinkButton"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Insert or edit link (Ctrl+K)"
+                            Click="OnLinkClick">
+                        <TextBlock Text="&#xE71B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                    </Button>
+
+                    <Border x:Name="ToolbarDivider3" Width="1" Height="16" Margin="5,0" />
+
+                    <!-- Lists, Quote, Clear Formatting -->
+                    <Button x:Name="BulletButton"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Bulleted list (Ctrl+Shift+8)"
+                            Click="OnBulletListClick">
+                        <TextBlock Text="&#xE8FD;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                    </Button>
+                    <Button x:Name="NumberedButton"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Numbered list (Ctrl+Shift+7)"
+                            Click="OnNumberedListClick">
+                        <TextBlock Text="1." FontSize="11.5" FontWeight="SemiBold" />
+                    </Button>
+                    <Button x:Name="QuoteButton"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Blockquote (Ctrl+')"
+                            Click="OnQuoteClick">
+                        <TextBlock Text="&#xE9AA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                    </Button>
+                    <Button x:Name="ClearFormatButton"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Clear formatting (Ctrl+\)"
+                            Click="OnClearFormatClick">
+                        <TextBlock Text="&#xE75C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                    </Button>
+
+                    <Border x:Name="ToolbarDivider4" Width="1" Height="16" Margin="5,0" />
+
+                    <!-- Inline image, Snippet, Attach file -->
+                    <Button x:Name="InlineImageButton"
+                            Width="26"
+                            Height="26"
+                            Padding="0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Insert inline image"
+                            Click="OnInsertInlineImageClick">
+                        <TextBlock Text="&#xEB9F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                    </Button>
+
+                    <Button x:Name="SnippetButton"
+                            Height="26"
+                            Padding="7,0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Insert snippet">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <TextBlock Text="&#xE8D2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" VerticalAlignment="Center" />
+                            <TextBlock Text="Snippet" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="SnippetMenuFlyout" Opening="OnSnippetFlyoutOpening" Closed="OnFlyoutClosed" />
+                        </Button.Flyout>
+                    </Button>
+
+                    <Button x:Name="AttachButton"
+                            Height="26"
+                            Padding="7,0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Attach file (Ctrl+Shift+A)"
+                            Click="OnAttachClick">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <TextBlock Text="&#xE723;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11.5" VerticalAlignment="Center" />
+                            <TextBlock Text="Attach" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </ScrollViewer>
         </Grid>
 
         <!-- Attachment chip strip -->
@@ -298,7 +426,7 @@
             <StackPanel x:Name="AttachmentChipsPanel" Orientation="Horizontal" Spacing="8" />
         </ScrollViewer>
 
-        <!-- Inline Send error banner -->
+        <!-- Inline Send / Paste error banner -->
         <Border x:Name="ErrorBanner"
                 Grid.Row="4"
                 Visibility="Collapsed"
@@ -331,20 +459,27 @@
             </Grid>
         </Border>
 
-        <!-- Message body editor -->
-        <TextBox x:Name="BodyTextBox"
-                 Grid.Row="5"
-                 AcceptsReturn="True"
-                 TextWrapping="Wrap"
-                 ScrollViewer.VerticalScrollBarVisibility="Auto"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                 BorderThickness="0"
-                 FontSize="13.5"
-                 Padding="24,14,24,20"
-                 PlaceholderText="Write your message…"
-                 HorizontalAlignment="Stretch"
-                 VerticalAlignment="Stretch"
-                 TextChanged="OnBodyTextChanged" />
+        <!-- WYSIWYG rich message body editor -->
+        <RichEditBox x:Name="BodyRichEditBox"
+                     Grid.Row="5"
+                     AcceptsReturn="True"
+                     TextWrapping="Wrap"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     BorderThickness="0"
+                     FontSize="14"
+                     FontFamily="Segoe UI"
+                     Padding="24,14,24,20"
+                     PlaceholderText="Write your message…"
+                     HorizontalAlignment="Stretch"
+                     VerticalAlignment="Stretch"
+                     AllowDrop="True"
+                     TextChanged="OnBodyTextChanged"
+                     SelectionChanged="OnBodySelectionChanged"
+                     PreviewKeyDown="OnBodyPreviewKeyDown"
+                     Paste="OnBodyPaste"
+                     DragOver="OnComposeDragOver"
+                     Drop="OnComposeDrop" />
 
         <!-- Bottom action bar -->
         <Grid x:Name="ActionBar" Grid.Row="6" Padding="20,10,20,10" BorderThickness="0,1,0,0">
@@ -433,19 +568,5 @@
                 </Button>
             </StackPanel>
         </Grid>
-
-        <!-- In-pane floating recipient autocomplete dropdown (positioned below active To/Cc/Bcc field) -->
-        <Border x:Name="SuggestionsOverlay"
-                Grid.Row="0"
-                Grid.RowSpan="7"
-                Visibility="Collapsed"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Top"
-                Width="380"
-                CornerRadius="7"
-                BorderThickness="1"
-                Padding="4">
-            <StackPanel x:Name="SuggestionsListPanel" Spacing="1" />
-        </Border>
     </Grid>
 </UserControl>
