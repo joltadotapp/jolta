@@ -1,0 +1,146 @@
+<UserControl
+    x:Class="Jolta.Palette.PaletteOverlay"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Visibility="Collapsed">
+
+    <Grid x:Name="OverlayRoot">
+        <!-- Dimmed backdrop: lighter in themes mode so live theme preview stays visible -->
+        <Border x:Name="Backdrop" PointerPressed="OnBackdropPointerPressed" />
+
+        <!-- Floating Graphite command / picker panel -->
+        <Border x:Name="PalettePanel"
+                Width="560"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="24,92,24,24"
+                CornerRadius="12"
+                BorderThickness="1"
+                Visibility="Collapsed">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- Search / filter header -->
+                <Grid x:Name="HeaderGrid" Grid.Row="0" Height="50" Padding="16,0" BorderThickness="0,0,0,1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock x:Name="HeaderIcon"
+                               Grid.Column="0"
+                               Text="&#xE721;"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                               FontSize="14"
+                               VerticalAlignment="Center"
+                               Margin="0,0,11,0" />
+
+                    <TextBox x:Name="FilterBox"
+                             Grid.Column="1"
+                             PlaceholderText="Type a command, mailbox or section"
+                             FontSize="15"
+                             BorderThickness="0"
+                             Padding="0,6"
+                             VerticalAlignment="Center"
+                             Background="Transparent"
+                             TextChanged="OnFilterTextChanged" />
+
+                    <TextBlock x:Name="ContextSubjectText"
+                               Grid.Column="2"
+                               FontSize="12"
+                               MaxWidth="175"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center"
+                               Margin="10,0,0,0"
+                               Visibility="Collapsed" />
+                </Grid>
+
+                <!-- Scrollable list of items -->
+                <ScrollViewer x:Name="ListScrollViewer"
+                              Grid.Row="1"
+                              MaxHeight="380"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="ItemsStack" Padding="8,7,8,7" Spacing="1" />
+                </ScrollViewer>
+
+                <!-- Footer key hints -->
+                <Grid x:Name="PaletteFooterGrid" Grid.Row="2" Height="34" Padding="16,0" BorderThickness="0,1,0,0">
+                    <StackPanel x:Name="PaletteFooterHints"
+                                Orientation="Horizontal"
+                                Spacing="14"
+                                VerticalAlignment="Center" />
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- Floating Graphite keyboard shortcuts sheet (? help mode) -->
+        <Border x:Name="HelpPanel"
+                Width="720"
+                MaxWidth="780"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="24,72,24,24"
+                CornerRadius="12"
+                BorderThickness="1"
+                Visibility="Collapsed">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- Help header with title + inline filter -->
+                <Grid x:Name="HelpHeaderGrid" Grid.Row="0" Height="54" Padding="22,0" BorderThickness="0,0,0,1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock x:Name="HelpTitleText"
+                               Grid.Column="0"
+                               Text="Keyboard shortcuts"
+                               FontSize="15"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center" />
+
+                    <TextBox x:Name="HelpFilterBox"
+                             Grid.Column="1"
+                             Width="210"
+                             Height="28"
+                             MinHeight="28"
+                             FontSize="12.5"
+                             Padding="9,4,9,4"
+                             CornerRadius="6"
+                             BorderThickness="1"
+                             PlaceholderText="Filter shortcuts"
+                             VerticalAlignment="Center"
+                             TextChanged="OnHelpFilterTextChanged" />
+                </Grid>
+
+                <!-- Scrollable two-column shortcuts content -->
+                <ScrollViewer x:Name="HelpScrollViewer"
+                              Grid.Row="1"
+                              MaxHeight="480"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="HelpContentStack" Padding="22,16,22,20" Spacing="18" />
+                </ScrollViewer>
+
+                <!-- Help footer -->
+                <Grid x:Name="HelpFooterGrid" Grid.Row="2" Height="34" Padding="22,0" BorderThickness="0,1,0,0">
+                    <StackPanel x:Name="HelpFooterHints"
+                                Orientation="Horizontal"
+                                Spacing="14"
+                                VerticalAlignment="Center" />
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

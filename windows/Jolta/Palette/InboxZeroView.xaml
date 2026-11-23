@@ -1,0 +1,84 @@
+<UserControl
+    x:Class="Jolta.Palette.InboxZeroView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Loaded="OnLoaded"
+    Unloaded="OnUnloaded">
+
+    <Grid x:Name="RootGrid" SizeChanged="OnSizeChanged">
+        <!-- Layered geometric sky, stars, and hills Canvas -->
+        <Canvas x:Name="SceneryCanvas" IsHitTestVisible="False" />
+
+        <!-- Centered bolt, Inbox Zero caption, subtitle, and New Message (C) button -->
+        <StackPanel HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Spacing="8"
+                    Margin="24,0,24,78">
+
+            <!-- Amber lightning bolt with soft radial glow -->
+            <Grid Width="92" Height="108" HorizontalAlignment="Center" Margin="0,0,0,4">
+                <Ellipse x:Name="BoltGlow"
+                         Width="92"
+                         Height="92"
+                         HorizontalAlignment="Center"
+                         VerticalAlignment="Center" />
+
+                <Path x:Name="BoltPath"
+                      Data="M 310,-20 L 380,-20 L 310,214 L 366,214 L 198,560 L 272,250 L 226,250 Z"
+                      Width="38"
+                      Height="88"
+                      Stretch="Uniform"
+                      StrokeThickness="1.1"
+                      StrokeLineJoin="Round"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Center" />
+            </Grid>
+
+            <TextBlock x:Name="TitleText"
+                       Text="Inbox Zero"
+                       FontSize="24"
+                       FontWeight="SemiBold"
+                       CharacterSpacing="-20"
+                       HorizontalAlignment="Center" />
+
+            <TextBlock x:Name="SubtitleText"
+                       Text="All caught up"
+                       FontSize="13.5"
+                       Opacity="0.82"
+                       HorizontalAlignment="Center" />
+
+            <Button x:Name="ComposeButton"
+                    HorizontalAlignment="Center"
+                    Height="30"
+                    Padding="13,0,11,0"
+                    Margin="0,10,0,0"
+                    CornerRadius="15"
+                    BorderThickness="1"
+                    Click="OnComposeClick"
+                    IsTabStop="False">
+                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                    <TextBlock x:Name="ComposeLabel"
+                               Text="New Message"
+                               FontSize="12.5"
+                               FontWeight="Medium"
+                               VerticalAlignment="Center" />
+                    <Border x:Name="ComposeKeyCap"
+                            MinWidth="17"
+                            Height="17"
+                            Padding="4,0"
+                            CornerRadius="4"
+                            BorderThickness="1"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="ComposeKeyText"
+                                   Text="C"
+                                   FontSize="10"
+                                   FontWeight="SemiBold"
+                                   FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                </StackPanel>
+            </Button>
+        </StackPanel>
+    </Grid>
+</UserControl>
