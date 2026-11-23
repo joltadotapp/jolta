@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
-using Microsoft.Windows.ApplicationModel.DynamicDependency;
 
 namespace Jolta;
 
@@ -29,13 +28,15 @@ public sealed class LaunchOptions
 {
     public static LaunchOptions Current { get; private set; } = new();
 
-    public string DataDir { get; private set; } = Path.Combine(Path.GetTempPath(), "jolta-win-spike");
+    public string DataDir { get; private set; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Jolta");
     public string InitialQuery { get; private set; } = "";
     public bool OpenFirst { get; private set; }
     public bool ScrollTest { get; private set; }
     public string? TimingLogPath { get; private set; }
     public string? LeakCheckDonePath { get; private set; }
     public bool StartLight { get; private set; }
+    public bool StartDark { get; private set; }
     public int AutoExitMs { get; private set; }
 
     public static void Parse(string[] args)
@@ -66,6 +67,9 @@ public sealed class LaunchOptions
                     break;
                 case "--light":
                     opts.StartLight = true;
+                    break;
+                case "--dark":
+                    opts.StartDark = true;
                     break;
                 case "--auto-exit-ms" when i + 1 < args.Length && int.TryParse(args[++i], out var ms):
                     opts.AutoExitMs = ms;

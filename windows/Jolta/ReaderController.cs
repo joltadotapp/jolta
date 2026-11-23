@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Net.Http;
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text.Json;
 using JoltaFFI;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
@@ -11,31 +13,64 @@ namespace Jolta;
 /// One reused, locked-down WebView2 for rendering sanitized message bodies.
 /// Independent defense-in-depth layers on top of the Rust core sanitizer:
 /// - Isolated ephemeral user data folder + InPrivate profile
-/// - Script, DevTools, script dialogs, host objects, context menus, autofill OFF
-/// - Custom scheme registrations for `cid:` (served from core) and `x-remote:` (blocked)
+/// - Page JavaScript, DevTools, script dialogs, host objects, web messages, autofill OFF
+/// - Strict CSP on the single static shell document (`default-src 'none'; img-src cid: data: x-remote:; style-src 'unsafe-inline'; font-src data:`)
+/// - Fast host-side DOM swap via ExecuteScriptAsync (sub-15ms subsequent opens!)
+/// - Custom scheme registrations for `cid:` (served from Rust core) and `x-remote:` (blocked unless message allowed, fetched cookieless & referrer-free)
 /// - WebResourceRequested filter "*" blocks every external request (0 network hits)
-/// - NavigationStarting cancels every post-load navigation; user-clicked http/https links
-///   open in the default system browser
-/// - FrameNavigationStarting and NewWindowRequested blocked
+/// - NavigationStarting cancels every post-shell navigation and routes x-attachment / x-rsvp / x-join / external links
 /// </summary>
 public sealed class ReaderController
 {
+    private const string ShellHtml = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src cid: data: x-remote:; style-src 'unsafe-inline'; font-src data:;">
+        <style id="jolta-theme"></style>
+        <style id="jolta-images"></style>
+        </head>
+        <body></body>
+        </html>
+        """;
+
+    private static readonly HttpClient RemoteImageClient = new(new HttpClientHandler
+    {
+        UseCookies = false,
+        AllowAutoRedirect = true,
+        AutomaticDecompression = System.Net.DecompressionMethods.All,
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(20),
+    };
+
     private readonly WebView2 _webView;
     private readonly Core _core;
     private readonly string _userDataFolder;
 
     private bool _initialized;
+    private bool _shellLoaded;
     private Task? _initTask;
-    private bool _allowNextDocumentLoad;
+    private bool _allowShellLoad;
     private string? _lastHtml;
     private GraphiteTheme _theme;
-    private TaskCompletionSource<bool>? _pendingLoad;
-    private Stopwatch? _navClock;
+    private ReadingSize _textSize = ReadingSize.Standard;
+    private HashSet<long> _allowedRemoteImages = new();
+    private double _zoom = 1.0;
+    private TaskCompletionSource<bool>? _pendingShellLoad;
 
     public int BlockedRequestCount { get; private set; }
     public int CidServedCount { get; private set; }
+    public int RemoteImageServedCount { get; private set; }
     public bool LastLoadSucceeded { get; private set; }
     public double LastDomContentLoadedMs { get; private set; }
+
+    public event Action<long, uint>? AttachmentClicked;
+    public event Action<long>? SaveAllAttachmentsClicked;
+    public event Action<long, string>? RsvpClicked;
+    public event Action<string>? JoinMeetingClicked;
+    public event Action<string>? ExternalLinkClicked;
 
     public ReaderController(WebView2 webView, Core core, GraphiteTheme theme)
     {
@@ -47,7 +82,7 @@ public sealed class ReaderController
 
     public Task EnsureInitializedAsync()
     {
-        if (_initialized) return Task.CompletedTask;
+        if (_initialized && _shellLoaded) return Task.CompletedTask;
         return _initTask ??= InitializeInternalAsync();
     }
 
@@ -103,112 +138,261 @@ public sealed class ReaderController
         core.NavigationStarting += OnNavigationStarting;
         core.FrameNavigationStarting += OnFrameNavigationStarting;
         core.NewWindowRequested += OnNewWindowRequested;
-        core.DOMContentLoaded += OnDomContentLoaded;
         core.NavigationCompleted += OnNavigationCompleted;
 
         _initialized = true;
+
+        // Load the locked-down empty shell document once; all conversations swap into it via host DOM injection.
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingShellLoad = tcs;
+        _allowShellLoad = true;
+        _webView.NavigateToString(ShellHtml);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var reg = cts.Token.Register(() => tcs.TrySetResult(false));
+        _shellLoaded = await tcs.Task;
     }
 
-    public async Task<double> ShowHtmlAsync(string html, GraphiteTheme theme)
+    public async Task<double> ShowHtmlAsync(
+        string html,
+        GraphiteTheme theme,
+        ReadingSize textSize = ReadingSize.Standard,
+        HashSet<long>? allowedRemoteImages = null,
+        long? startMessageId = null)
     {
         _theme = theme;
+        _textSize = textSize;
+        _allowedRemoteImages = allowedRemoteImages is not null ? new HashSet<long>(allowedRemoteImages) : new HashSet<long>();
         _lastHtml = html;
 
         await EnsureInitializedAsync();
 
         var sw = Stopwatch.StartNew();
-        _navClock = sw;
         LastDomContentLoadedMs = -1;
-        var decorated = InjectThemeCss(html, theme);
 
-        _pendingLoad?.TrySetCanceled();
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingLoad = tcs;
+        var themeCss = theme.ReaderThemeCss(textSize);
+        var imagesCss = BuildRemoteImageCss(_allowedRemoteImages);
 
-        _allowNextDocumentLoad = true;
-        _webView.NavigateToString(decorated);
+        // Host-side DOM swap runs even with page IsScriptEnabled = false, keeping
+        // the locked-down CSP shell alive and avoiding ~90ms full document navigations.
+        var htmlJson = JsonSerializer.Serialize(html);
+        var themeJson = JsonSerializer.Serialize(themeCss);
+        var imagesJson = JsonSerializer.Serialize(imagesCss);
+        var startIdJson = startMessageId is { } sid ? JsonSerializer.Serialize("m" + sid) : "null";
+        var zoomStr = _zoom.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var reg = cts.Token.Register(() => tcs.TrySetResult(false));
-        LastLoadSucceeded = await tcs.Task;
+        var script = $$"""
+            (() => {
+              const doc = new DOMParser().parseFromString({{htmlJson}}, "text/html");
+              const head = document.head;
+              for (const old of [...head.querySelectorAll("style:not([id])")]) old.remove();
+              const themeEl = document.getElementById("jolta-theme");
+              for (const s of [...doc.head.querySelectorAll("style")]) {
+                const copy = document.createElement("style");
+                copy.textContent = s.textContent;
+                head.insertBefore(copy, themeEl);
+              }
+              if (themeEl) themeEl.textContent = {{themeJson}};
+              const imgEl = document.getElementById("jolta-images");
+              if (imgEl) imgEl.textContent = {{imagesJson}};
+
+              const body = document.body;
+              body.replaceChildren(...[...doc.body.childNodes].map(n => document.importNode(n, true)));
+              document.documentElement.style.zoom = "{{zoomStr}}";
+
+              const fit = (el) => {
+                if (!el || !el.clientWidth) return;
+                el.style.zoom = "";
+                for (const img of el.querySelectorAll("img")) {
+                  const fitted = img.getBoundingClientRect().width;
+                  img.classList.add("jolta-natural");
+                  const natural = img.getBoundingClientRect().width;
+                  img.classList.remove("jolta-natural");
+                  img.classList.toggle("jolta-fit", natural > fitted + 1);
+                }
+                if (el.classList.contains("jolta-wide")) {
+                  const scale = el.clientWidth / el.scrollWidth;
+                  if (scale < 1 && scale >= 0.5) el.style.zoom = String(scale);
+                }
+              };
+              document.querySelectorAll(".jolta-body").forEach(fit);
+
+              const startId = {{startIdJson}};
+              const target = startId ? document.getElementById(startId)?.closest("details.jolta-message") : null;
+              if (target) {
+                target.scrollIntoView({ block: "start", behavior: "instant" });
+              } else {
+                window.scrollTo(0, 0);
+              }
+              return document.body.children.length;
+            })()
+            """;
+
+        try
+        {
+            var result = await _webView.CoreWebView2.ExecuteScriptAsync(script);
+            LastLoadSucceeded = !string.IsNullOrEmpty(result) && result != "null";
+            LastDomContentLoadedMs = sw.Elapsed.TotalMilliseconds;
+        }
+        catch
+        {
+            LastLoadSucceeded = false;
+        }
 
         sw.Stop();
         return sw.Elapsed.TotalMilliseconds;
     }
 
-    public async Task ApplyThemeAsync(GraphiteTheme theme)
+    public async Task ApplyThemeAsync(GraphiteTheme theme, ReadingSize textSize = ReadingSize.Standard)
     {
         _theme = theme;
-        if (_lastHtml is not null && _initialized)
+        _textSize = textSize;
+        if (!_initialized || !_shellLoaded) return;
+        var themeJson = JsonSerializer.Serialize(theme.ReaderThemeCss(textSize));
+        try
         {
-            await ShowHtmlAsync(_lastHtml, theme);
+            await _webView.CoreWebView2.ExecuteScriptAsync(
+                $"(() => {{ const el = document.getElementById('jolta-theme'); if (el) el.textContent = {themeJson}; }})()");
+        }
+        catch { }
+    }
+
+    public async Task SetZoomAsync(double zoom)
+    {
+        _zoom = zoom;
+        if (!_initialized || !_shellLoaded) return;
+        var zoomStr = zoom.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        try
+        {
+            await _webView.CoreWebView2.ExecuteScriptAsync($"document.documentElement.style.zoom = '{zoomStr}';");
+        }
+        catch { }
+    }
+
+    public async Task ScrollPagesAsync(int pages)
+    {
+        if (!_initialized || !_shellLoaded) return;
+        try
+        {
+            await _webView.CoreWebView2.ExecuteScriptAsync(
+                $"window.scrollBy({{ top: {pages} * Math.max(120, window.innerHeight - 44), behavior: 'smooth' }});");
+        }
+        catch { }
+    }
+
+    public async Task<bool> FindAsync(string query, bool backwards)
+    {
+        if (!_initialized || !_shellLoaded) return false;
+        if (string.IsNullOrEmpty(query))
+        {
+            try { await _webView.CoreWebView2.ExecuteScriptAsync("window.getSelection()?.removeAllRanges();"); } catch { }
+            return false;
+        }
+        try
+        {
+            var qJson = JsonSerializer.Serialize(query);
+            var back = backwards ? "true" : "false";
+            var res = await _webView.CoreWebView2.ExecuteScriptAsync(
+                $"window.find({qJson}, false, {back}, true, false, false, false)");
+            return res == "true";
+        }
+        catch
+        {
+            return false;
         }
     }
 
-    private static string InjectThemeCss(string html, GraphiteTheme theme)
+    private static string BuildRemoteImageCss(HashSet<long> allowed)
     {
-        var style = $"<style id=\"jolta-theme\">{theme.ReaderThemeCss()}</style>";
-        int idx = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
-        return idx >= 0 ? html.Insert(idx, style) : style + html;
+        var exclusions = string.Concat(allowed.OrderBy(id => id).Select(id => $":not([src^=\"x-remote:{id}/\"])"));
+        return $"body:not(#jolta-a):not(#jolta-b) .jolta-body img[src^=\"x-remote:\"]{exclusions} {{ display: none !important; }}";
     }
 
     private void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
     {
         var uri = args.Uri ?? "";
-        // Allow ONLY the NavigateToString load we explicitly initiated.
-        if (_allowNextDocumentLoad && (uri == "about:blank" || uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase)))
+        if (_allowShellLoad && (uri == "about:blank" || uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase)))
         {
-            _allowNextDocumentLoad = false;
+            _allowShellLoad = false;
             return;
         }
 
-        // Cancel every post-load navigation (meta refresh, form submit, link click, redirect).
+        // Cancel every post-shell navigation (meta refresh, form submit, link click, redirect).
         args.Cancel = true;
 
-        if (args.IsUserInitiated && Uri.TryCreate(uri, UriKind.Absolute, out var parsed) &&
-            (parsed.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
-             parsed.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
-             parsed.Scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase)))
-        {
-            OpenExternalUri(parsed.AbsoluteUri);
-        }
+        if (!args.IsUserInitiated) return;
+        DispatchLink(uri);
     }
 
     private void OnFrameNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
     {
-        // Never allow embedded frames to navigate anywhere.
         args.Cancel = true;
     }
 
     private void OnNewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
     {
         args.Handled = true;
-        if (args.IsUserInitiated && Uri.TryCreate(args.Uri, UriKind.Absolute, out var parsed) &&
-            (parsed.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
-             parsed.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+        if (args.IsUserInitiated && !string.IsNullOrEmpty(args.Uri))
         {
-            OpenExternalUri(parsed.AbsoluteUri);
+            DispatchLink(args.Uri);
         }
     }
 
-    private void OnDomContentLoaded(CoreWebView2 sender, CoreWebView2DOMContentLoadedEventArgs args)
+    private void DispatchLink(string uri)
     {
-        if (_navClock is { } sw && LastDomContentLoadedMs < 0)
+        if (uri.StartsWith("x-attachment:", StringComparison.OrdinalIgnoreCase))
         {
-            LastDomContentLoadedMs = sw.Elapsed.TotalMilliseconds;
+            var rest = uri["x-attachment:".Length..];
+            var parts = rest.Split('/');
+            if (parts.Length == 2 && long.TryParse(parts[0], out long msgId))
+            {
+                if (parts[1] == "all")
+                {
+                    SaveAllAttachmentsClicked?.Invoke(msgId);
+                }
+                else if (uint.TryParse(parts[1], out uint index))
+                {
+                    AttachmentClicked?.Invoke(msgId, index);
+                }
+            }
+            return;
+        }
+
+        if (uri.StartsWith("x-rsvp:", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = uri["x-rsvp:".Length..];
+            var parts = rest.Split('/');
+            if (parts.Length == 2 && long.TryParse(parts[0], out long msgId))
+            {
+                RsvpClicked?.Invoke(msgId, parts[1]);
+            }
+            return;
+        }
+
+        if (uri.StartsWith("x-join:", StringComparison.OrdinalIgnoreCase))
+        {
+            JoinMeetingClicked?.Invoke(uri);
+            return;
+        }
+
+        if (Uri.TryCreate(uri, UriKind.Absolute, out var parsed) &&
+            (parsed.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+             parsed.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
+             parsed.Scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase)))
+        {
+            ExternalLinkClicked?.Invoke(parsed.AbsoluteUri);
         }
     }
 
     private void OnNavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
     {
-        _pendingLoad?.TrySetResult(args.IsSuccess);
+        _pendingShellLoad?.TrySetResult(args.IsSuccess);
     }
 
     private async void OnWebResourceRequested(CoreWebView2 sender, CoreWebView2WebResourceRequestedEventArgs args)
     {
         var uri = args.Request.Uri ?? "";
 
-        // Allow inline document & data URLs (already sanitized by the Rust core).
         if (uri.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
             uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
         {
@@ -236,36 +420,58 @@ public sealed class ReaderController
                     return;
                 }
             }
-            catch
-            {
-                // Fall through to empty response if attachment missing.
-            }
+            catch { }
             finally
             {
-                if (args.Response is null)
-                {
-                    args.Response = sender.Environment.CreateWebResourceResponse(null, 404, "Not Found", "");
-                }
+                args.Response ??= sender.Environment.CreateWebResourceResponse(null, 404, "Not Found", "");
                 deferral.Complete();
             }
             return;
         }
 
-        // Block ALL remote / x-remote / unexpected network requests.
+        // Serve x-remote:<messageId>/<httpUrl> ONLY when the user allowed or trusted this message.
+        if (uri.StartsWith("x-remote:", StringComparison.OrdinalIgnoreCase))
+        {
+            var path = uri["x-remote:".Length..];
+            int slash = path.IndexOf('/');
+            if (slash > 0 &&
+                long.TryParse(path[..slash], out long messageId) &&
+                _allowedRemoteImages.Contains(messageId) &&
+                Uri.TryCreate(path[(slash + 1)..], UriKind.Absolute, out var target) &&
+                (target.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+                 target.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+            {
+                var deferral = args.GetDeferral();
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, target);
+                    req.Headers.Referrer = null;
+                    using var resp = await RemoteImageClient.SendAsync(req);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        var bytes = await resp.Content.ReadAsByteArrayAsync();
+                        var stream = new InMemoryRandomAccessStream();
+                        await stream.WriteAsync(bytes.AsBuffer());
+                        stream.Seek(0);
+                        var mime = resp.Content.Headers.ContentType?.MediaType ?? "image/gif";
+                        args.Response = sender.Environment.CreateWebResourceResponse(stream, 200, "OK", $"Content-Type: {mime}");
+                        RemoteImageServedCount++;
+                        return;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    args.Response ??= sender.Environment.CreateWebResourceResponse(null, 404, "Not Found", "");
+                    deferral.Complete();
+                }
+                return;
+            }
+        }
+
+        // Block ALL other / unallowed remote requests.
         BlockedRequestCount++;
         args.Response = sender.Environment.CreateWebResourceResponse(null, 403, "Blocked", "");
-    }
-
-    private static void OpenExternalUri(string uri)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
-        }
-        catch
-        {
-            // Ignore shell launch errors in spike.
-        }
     }
 
     public void CleanupUserData()
@@ -277,9 +483,6 @@ public sealed class ReaderController
                 Directory.Delete(_userDataFolder, recursive: true);
             }
         }
-        catch
-        {
-            // WebView2 child process may still be shutting down.
-        }
+        catch { }
     }
 }

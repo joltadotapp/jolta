@@ -25,8 +25,6 @@
                       Fill="#FFC020" Width="12" Height="15" Stretch="Uniform" VerticalAlignment="Center" />
                 <TextBlock x:Name="WordmarkText" Text="jolta" FontSize="14" FontWeight="Bold"
                            CharacterSpacing="-25" VerticalAlignment="Center" />
-                <TextBlock x:Name="SpikeBadge" Text="win32 spike" FontSize="10.5"
-                           VerticalAlignment="Center" Margin="4,1,0,0" />
             </StackPanel>
 
             <Grid Grid.Column="1" VerticalAlignment="Center" MaxWidth="460" HorizontalAlignment="Left" Width="380">
@@ -39,203 +37,291 @@
                          Padding="8,3,8,3"
                          CornerRadius="5"
                          BorderThickness="1"
-                         KeyDown="OnSearchKeyDown" />
+                         KeyDown="OnSearchKeyDown"
+                         TextChanged="OnSearchTextChanged" />
             </Grid>
 
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <TextBlock x:Name="CountBadge" FontSize="11.5" FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
                 <Button x:Name="ThemeButton" Content="Light" FontSize="11" Height="22" Padding="8,0"
-                        CornerRadius="4" BorderThickness="1" Click="OnToggleThemeClick" />
+                        CornerRadius="4" BorderThickness="1" Click="OnToggleThemeClick" IsTabStop="False" />
             </StackPanel>
         </Grid>
 
         <!-- Main 3-pane workspace: Sidebar | Virtualized List | Reader -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="196" />
-                <ColumnDefinition Width="1" />
-                <ColumnDefinition Width="460" />
+                <ColumnDefinition x:Name="SidebarCol" Width="212" />
+                <ColumnDefinition x:Name="Divider1Col" Width="1" />
+                <ColumnDefinition Width="468" />
                 <ColumnDefinition Width="1" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- Slim monochrome sidebar -->
-            <Grid x:Name="SidebarGrid" Grid.Column="0" Padding="10,10,10,10">
+            <!-- Dynamic monochrome sidebar -->
+            <Grid x:Name="SidebarGrid" Grid.Column="0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <StackPanel Spacing="2">
-                    <TextBlock x:Name="SidebarSectionMail" Text="MAILBOXES" FontSize="10" FontWeight="SemiBold"
-                               CharacterSpacing="60" Margin="8,4,0,6" />
-                    <Button x:Name="NavAllMail" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                            Height="30" Padding="10,0" CornerRadius="5" BorderThickness="0" Click="OnNavClick" Tag="">
-                        <Grid Width="156">
-                            <TextBlock Text="All Mail" FontSize="12.5" VerticalAlignment="Center" />
-                            <TextBlock x:Name="AllMailCount" HorizontalAlignment="Right" FontSize="11"
-                                       FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
-                        </Grid>
-                    </Button>
-                    <Button x:Name="NavInbox" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                            Height="30" Padding="10,0" CornerRadius="5" BorderThickness="0" Click="OnNavClick" Tag="in:inbox">
-                        <Grid Width="156">
-                            <TextBlock Text="Inbox" FontSize="12.5" VerticalAlignment="Center" />
-                            <TextBlock x:Name="InboxCount" HorizontalAlignment="Right" FontSize="11"
-                                       FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
-                        </Grid>
-                    </Button>
-                    <Button x:Name="NavUnread" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                            Height="30" Padding="10,0" CornerRadius="5" BorderThickness="0" Click="OnNavClick" Tag="is:unread">
-                        <Grid Width="156">
-                            <TextBlock Text="Unread" FontSize="12.5" VerticalAlignment="Center" />
-                            <TextBlock x:Name="UnreadCount" HorizontalAlignment="Right" FontSize="11"
-                                       FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
-                        </Grid>
-                    </Button>
-                    <Button x:Name="NavStarred" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                            Height="30" Padding="10,0" CornerRadius="5" BorderThickness="0" Click="OnNavClick" Tag="is:starred">
-                        <Grid Width="156">
-                            <TextBlock Text="Starred" FontSize="12.5" VerticalAlignment="Center" />
-                            <TextBlock x:Name="StarredCount" HorizontalAlignment="Right" FontSize="11"
-                                       FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
-                        </Grid>
-                    </Button>
-                </StackPanel>
+                <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Padding="10,10,10,12">
+                    <StackPanel x:Name="SidebarNavPanel" Spacing="2" />
+                </ScrollViewer>
 
-                <StackPanel Grid.Row="1" Spacing="2" Padding="8,8,4,2">
-                    <TextBlock x:Name="AccountLabel" Text="ACCOUNT" FontSize="10" FontWeight="SemiBold" CharacterSpacing="60" />
-                    <TextBlock x:Name="AccountAddress" FontSize="11.5" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                <!-- Sync footer -->
+                <Grid x:Name="SyncFooterGrid" Grid.Row="1" Padding="14,10" BorderThickness="0,1,0,0">
+                    <StackPanel Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Ellipse x:Name="SyncStatusDot" Width="6" Height="6" VerticalAlignment="Center" />
+                            <TextBlock x:Name="SyncStatusText" Text="Up to date" FontSize="11.5"
+                                       TextTrimming="CharacterEllipsis" MaxLines="2" TextWrapping="WrapWholeWords" />
+                        </StackPanel>
+                        <Grid x:Name="SyncErrorRow" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="SyncErrorDetail" FontSize="11" TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center" Margin="14,0,6,0" />
+                            <Button x:Name="SyncRetryButton" Grid.Column="1" Content="Sync Now" FontSize="11"
+                                    Height="22" Padding="8,0" CornerRadius="4" BorderThickness="1"
+                                    Click="OnSyncNowClick" IsTabStop="False" />
+                        </Grid>
+                    </StackPanel>
+                </Grid>
             </Grid>
 
             <Border x:Name="Divider1" Grid.Column="1" />
 
-            <!-- Virtualized message list -->
+            <!-- List column: Header + Section/Scope Strip + Virtualized ListView + Toast -->
             <Grid x:Name="ListPaneGrid" Grid.Column="2">
-                <ListView x:Name="ThreadListView"
-                          SelectionMode="Single"
-                          IsItemClickEnabled="True"
-                          ItemClick="OnThreadItemClick"
-                          ShowsScrollingPlaceholders="False"
-                          Padding="0,2,0,8">
-                    <ListView.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <ItemsStackPanel />
-                        </ItemsPanelTemplate>
-                    </ListView.ItemsPanel>
-                    <ListView.ItemContainerStyle>
-                        <Style TargetType="ListViewItem">
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            <Setter Property="Padding" Value="0" />
-                            <Setter Property="Margin" Value="0" />
-                            <Setter Property="MinHeight" Value="40" />
-                            <Setter Property="Height" Value="40" />
-                            <Setter Property="UseSystemFocusVisuals" Value="False" />
-                        </Style>
-                    </ListView.ItemContainerStyle>
-                    <ListView.ItemTemplate>
-                        <DataTemplate x:DataType="local:ThreadItem">
-                            <Grid Height="40" Background="{x:Bind RowBackground, Mode=OneWay}"
-                                  BorderBrush="{x:Bind SeparatorBrush, Mode=OneWay}" BorderThickness="0,0,0,1">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="26" />
-                                    <ColumnDefinition Width="124" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="68" />
-                                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="44" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
 
-                                <!-- Orange keyboard-focus cursor marker + unread dot -->
-                                <Polygon Grid.Column="0"
-                                         Points="0,0 5,4 0,8"
-                                         Fill="{x:Bind AccentBrush, Mode=OneWay}"
-                                         Visibility="{x:Bind FocusVisibility, Mode=OneWay}"
-                                         HorizontalAlignment="Left"
-                                         VerticalAlignment="Center"
-                                         Margin="3,0,0,0" />
-                                <Ellipse Grid.Column="0"
-                                         Width="6" Height="6"
-                                         Fill="{x:Bind PrimaryBrush, Mode=OneWay}"
-                                         Visibility="{x:Bind UnreadDotVisibility, Mode=OneWay}"
-                                         HorizontalAlignment="Left"
-                                         VerticalAlignment="Center"
-                                         Margin="13,0,0,0" />
+                <!-- List header -->
+                <Grid x:Name="ListHeaderGrid" Grid.Row="0" Padding="20,0,14,0" BorderThickness="0,0,0,1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <TextBlock x:Name="ListTitleText" Text="Inbox" FontSize="15" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="ListUnreadText" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button x:Name="SortButton" Grid.Column="1" Content="Date ↓" FontSize="11.5" Height="24"
+                            Padding="8,0" CornerRadius="5" BorderThickness="1" IsTabStop="False" VerticalAlignment="Center">
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="SortMenuFlyout">
+                                <MenuFlyoutItem Text="Newest first" Click="OnSortOptionClick" Tag="date:desc" />
+                                <MenuFlyoutItem Text="Oldest first" Click="OnSortOptionClick" Tag="date:asc" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="Sender (A–Z)" Click="OnSortOptionClick" Tag="sender:asc" />
+                                <MenuFlyoutItem Text="Sender (Z–A)" Click="OnSortOptionClick" Tag="sender:desc" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="Subject (A–Z)" Click="OnSortOptionClick" Tag="subject:asc" />
+                                <MenuFlyoutItem Text="Subject (Z–A)" Click="OnSortOptionClick" Tag="subject:desc" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </Grid>
 
-                                <!-- Sender + thread message count -->
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="2,0,10,0">
-                                    <TextBlock Text="{x:Bind SenderDisplay}"
-                                               Foreground="{x:Bind PrimaryBrush, Mode=OneWay}"
-                                               FontWeight="{x:Bind RowWeight}"
-                                               FontSize="12.5"
-                                               TextTrimming="CharacterEllipsis"
-                                               MaxWidth="100" />
-                                    <TextBlock Text="{x:Bind CountDisplay}"
-                                               Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
-                                               Visibility="{x:Bind CountVisibility}"
-                                               FontSize="11"
-                                               VerticalAlignment="Center" />
-                                </StackPanel>
+                <!-- Split-inbox SectionBar OR SearchScopeBar -->
+                <Grid x:Name="TabStripGrid" Grid.Row="1" Visibility="Collapsed" Padding="14,4,14,4" BorderThickness="0,0,0,1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
+                        <StackPanel x:Name="TabStripTabs" Orientation="Horizontal" Spacing="4" />
+                    </ScrollViewer>
+                    <TextBlock x:Name="TabStripHint" Grid.Column="1" Text="Tab next" FontSize="10.5"
+                               VerticalAlignment="Center" Margin="8,0,0,0" />
+                </Grid>
 
-                                <!-- Subject + snippet -->
-                                <Grid Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
-                                    <StackPanel Orientation="Horizontal" Spacing="4">
-                                        <TextBlock Text="★"
-                                                   Foreground="{x:Bind StarBrush, Mode=OneWay}"
-                                                   Visibility="{x:Bind StarVisibility}"
-                                                   FontSize="11" VerticalAlignment="Center" />
-                                        <TextBlock Text="{x:Bind SubjectDisplay}"
+                <!-- Virtualized message list + empty overlay + floating toast -->
+                <Grid Grid.Row="2">
+                    <ListView x:Name="ThreadListView"
+                              SelectionMode="Single"
+                              IsItemClickEnabled="True"
+                              ItemClick="OnThreadItemClick"
+                              RightTapped="OnThreadListRightTapped"
+                              GotFocus="OnThreadListGotFocus"
+                              LostFocus="OnThreadListLostFocus"
+                              ShowsScrollingPlaceholders="False"
+                              Padding="0,2,0,8">
+                        <ListView.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <ItemsStackPanel />
+                            </ItemsPanelTemplate>
+                        </ListView.ItemsPanel>
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="Margin" Value="0" />
+                                <Setter Property="MinHeight" Value="40" />
+                                <Setter Property="Height" Value="40" />
+                                <Setter Property="UseSystemFocusVisuals" Value="False" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:ThreadItem">
+                                <Grid Height="40" Background="{x:Bind RowBackground, Mode=OneWay}"
+                                      BorderBrush="{x:Bind SeparatorBrush, Mode=OneWay}" BorderThickness="0,0,0,1">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26" />
+                                        <ColumnDefinition Width="122" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="68" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Lead slot: orange focus caret > VIP diamond > unread dot -->
+                                    <Polygon Grid.Column="0"
+                                             Points="0,0 5,4 0,8"
+                                             Fill="{x:Bind AccentBrush, Mode=OneWay}"
+                                             Visibility="{x:Bind FocusVisibility, Mode=OneWay}"
+                                             HorizontalAlignment="Left"
+                                             VerticalAlignment="Center"
+                                             Margin="4,0,0,0" />
+                                    <TextBlock Grid.Column="0"
+                                               Text="◆"
+                                               FontSize="9"
+                                               Foreground="{x:Bind AccentTextBrush, Mode=OneWay}"
+                                               Visibility="{x:Bind VipVisibility, Mode=OneWay}"
+                                               HorizontalAlignment="Left"
+                                               VerticalAlignment="Center"
+                                               Margin="10,0,0,0" />
+                                    <Ellipse Grid.Column="0"
+                                             Width="6" Height="6"
+                                             Fill="{x:Bind PrimaryBrush, Mode=OneWay}"
+                                             Visibility="{x:Bind UnreadDotVisibility, Mode=OneWay}"
+                                             HorizontalAlignment="Left"
+                                             VerticalAlignment="Center"
+                                             Margin="12,0,0,0" />
+
+                                    <!-- Sender + thread message count -->
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="2,0,8,0">
+                                        <TextBlock Text="{x:Bind SenderDisplay}"
                                                    Foreground="{x:Bind PrimaryBrush, Mode=OneWay}"
                                                    FontWeight="{x:Bind RowWeight}"
                                                    FontSize="12.5"
-                                                   TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{x:Bind SnippetDisplay}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   MaxWidth="96" />
+                                        <TextBlock Text="{x:Bind CountDisplay}"
                                                    Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
-                                                   FontSize="12.5"
-                                                   TextTrimming="CharacterEllipsis" />
+                                                   Visibility="{x:Bind CountVisibility}"
+                                                   FontSize="11"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+
+                                    <!-- Star + Subject + Snippet -->
+                                    <Grid Grid.Column="2" VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <TextBlock Text="★"
+                                                       Foreground="{x:Bind StarBrush, Mode=OneWay}"
+                                                       Visibility="{x:Bind StarVisibility}"
+                                                       FontSize="11" VerticalAlignment="Center" />
+                                            <TextBlock Text="{x:Bind SubjectDisplay}"
+                                                       Foreground="{x:Bind PrimaryBrush, Mode=OneWay}"
+                                                       FontWeight="{x:Bind RowWeight}"
+                                                       FontSize="12.5"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{x:Bind SnippetDisplay}"
+                                                       Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
+                                                       FontSize="12.5"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- Trailing badges: attachment clip & invitation chip -->
+                                    <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="&#xE723;"
+                                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                   FontSize="11"
+                                                   Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
+                                                   Visibility="{x:Bind ClipVisibility}"
+                                                   VerticalAlignment="Center" />
+                                        <Border Visibility="{x:Bind InvitationChipVisibility}"
+                                                BorderBrush="{x:Bind ChipBorderBrush, Mode=OneWay}"
+                                                BorderThickness="1"
+                                                CornerRadius="4"
+                                                Padding="4,1"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="{x:Bind InvitationChipText}"
+                                                       FontSize="10"
+                                                       Foreground="{x:Bind SecondaryBrush, Mode=OneWay}" />
+                                        </Border>
+                                    </StackPanel>
+
+                                    <!-- Right-aligned monospace timestamp OR focused row E/H/R keycaps -->
+                                    <TextBlock Grid.Column="4"
+                                               Text="{x:Bind DateDisplay}"
+                                               Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
+                                               Visibility="{x:Bind DateVisibility, Mode=OneWay}"
+                                               FontFamily="Cascadia Mono, Consolas"
+                                               FontSize="11"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,12,0" />
+
+                                    <StackPanel Grid.Column="4"
+                                                Orientation="Horizontal"
+                                                Spacing="3"
+                                                HorizontalAlignment="Right"
+                                                VerticalAlignment="Center"
+                                                Margin="0,0,10,0"
+                                                Visibility="{x:Bind KeyHintsVisibility, Mode=OneWay}">
+                                        <Border Width="16" Height="16" CornerRadius="3" BorderThickness="1"
+                                                BorderBrush="{x:Bind AccentBrush, Mode=OneWay}">
+                                            <TextBlock Text="E" FontSize="9.5" FontWeight="SemiBold"
+                                                       Foreground="{x:Bind AccentTextBrush, Mode=OneWay}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <Border Width="16" Height="16" CornerRadius="3" BorderThickness="1"
+                                                BorderBrush="{x:Bind AccentBrush, Mode=OneWay}">
+                                            <TextBlock Text="H" FontSize="9.5" FontWeight="SemiBold"
+                                                       Foreground="{x:Bind AccentTextBrush, Mode=OneWay}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <Border Width="16" Height="16" CornerRadius="3" BorderThickness="1"
+                                                BorderBrush="{x:Bind AccentBrush, Mode=OneWay}">
+                                            <TextBlock Text="R" FontSize="9.5" FontWeight="SemiBold"
+                                                       Foreground="{x:Bind AccentTextBrush, Mode=OneWay}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
                                     </StackPanel>
                                 </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
 
-                                <!-- Right-aligned monospace timestamp OR focused row E/H/R keycaps -->
-                                <TextBlock Grid.Column="3"
-                                           Text="{x:Bind DateDisplay}"
-                                           Foreground="{x:Bind TertiaryBrush, Mode=OneWay}"
-                                           Visibility="{x:Bind DateVisibility, Mode=OneWay}"
-                                           FontFamily="Cascadia Mono, Consolas"
-                                           FontSize="11"
-                                           HorizontalAlignment="Right"
-                                           VerticalAlignment="Center"
-                                           Margin="0,0,12,0" />
+                    <!-- Empty list placeholder -->
+                    <StackPanel x:Name="ListEmptyState" Visibility="Collapsed"
+                                VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6" Padding="24">
+                        <TextBlock x:Name="ListEmptyTitle" Text="Nothing here" FontSize="14" FontWeight="Medium"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock x:Name="ListEmptySub" FontSize="12" HorizontalAlignment="Center" />
+                    </StackPanel>
 
-                                <StackPanel Grid.Column="3"
-                                            Orientation="Horizontal"
-                                            Spacing="3"
-                                            HorizontalAlignment="Right"
-                                            VerticalAlignment="Center"
-                                            Margin="0,0,10,0"
-                                            Visibility="{x:Bind FocusVisibility, Mode=OneWay}">
-                                    <Border Width="16" Height="16" CornerRadius="3" BorderThickness="1"
-                                            BorderBrush="{x:Bind AccentBrush, Mode=OneWay}">
-                                        <TextBlock Text="E" FontSize="9.5" FontWeight="SemiBold"
-                                                   Foreground="{x:Bind AccentTextBrush, Mode=OneWay}"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <Border Width="16" Height="16" CornerRadius="3" BorderThickness="1"
-                                            BorderBrush="{x:Bind AccentBrush, Mode=OneWay}">
-                                        <TextBlock Text="H" FontSize="9.5" FontWeight="SemiBold"
-                                                   Foreground="{x:Bind AccentTextBrush, Mode=OneWay}"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <Border Width="16" Height="16" CornerRadius="3" BorderThickness="1"
-                                            BorderBrush="{x:Bind AccentBrush, Mode=OneWay}">
-                                        <TextBlock Text="R" FontSize="9.5" FontWeight="SemiBold"
-                                                   Foreground="{x:Bind AccentTextBrush, Mode=OneWay}"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                </StackPanel>
-                            </Grid>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
+                    <!-- Floating Toast with Undo -->
+                    <Border x:Name="ToastBanner" Visibility="Collapsed"
+                            HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                            Margin="16,0,16,14" Padding="12,8" CornerRadius="8" BorderThickness="1">
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock x:Name="ToastText" FontSize="12.5" VerticalAlignment="Center" TextWrapping="WrapWholeWords" MaxWidth="300" />
+                            <Button x:Name="ToastUndoButton" Content="Undo (Z)" FontSize="11.5" Height="24"
+                                    Padding="8,0" CornerRadius="5" BorderThickness="1" Click="OnToastUndoClick"
+                                    Visibility="Collapsed" IsTabStop="False" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
             </Grid>
 
             <Border x:Name="Divider2" Grid.Column="3" />
@@ -243,59 +329,117 @@
             <!-- Reader pane with ONE reused locked-down WebView2 -->
             <Grid x:Name="ReaderPaneGrid" Grid.Column="4">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="52" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <Grid x:Name="ReaderHeaderGrid" Grid.Row="0" Padding="24,0,20,0" BorderThickness="0,0,0,1">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="ReaderSubjectText"
-                               Text="Select a conversation (Enter)"
-                               FontSize="15"
-                               FontWeight="SemiBold"
-                               VerticalAlignment="Center"
-                               TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="ReaderMetaText"
-                               Grid.Column="1"
-                               FontSize="11.5"
-                               FontFamily="Cascadia Mono, Consolas"
-                               VerticalAlignment="Center"
-                               Margin="12,0,0,0" />
+                <!-- Reader header: Subject, metadata, Unsubscribe, Remote-image banner -->
+                <Grid x:Name="ReaderHeaderGrid" Grid.Row="0" Padding="24,14,20,12" BorderThickness="0,0,0,1">
+                    <StackPanel Spacing="6">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ReaderSubjectText"
+                                       Text="Select a conversation (Enter)"
+                                       FontSize="18"
+                                       FontWeight="SemiBold"
+                                       IsTextSelectionEnabled="True"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"
+                                       MaxLines="2"
+                                       TextWrapping="WrapWholeWords" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="12,0,0,0">
+                                <TextBlock x:Name="ReaderZoomBadge" Visibility="Collapsed" FontSize="11"
+                                           FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
+                                <TextBlock x:Name="ReaderMetaText"
+                                           FontSize="11.5"
+                                           FontFamily="Cascadia Mono, Consolas"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Sub-header: message count + Unsubscribe -->
+                        <StackPanel x:Name="ReaderSubMetaRow" Orientation="Horizontal" Spacing="12" Visibility="Collapsed">
+                            <TextBlock x:Name="ReaderMsgCountText" FontSize="12" VerticalAlignment="Center" />
+                            <Button x:Name="UnsubscribeButton" Content="Unsubscribe (Ctrl+U)" FontSize="11.5" Height="22"
+                                    Padding="8,0" CornerRadius="4" BorderThickness="1" Visibility="Collapsed"
+                                    Click="OnUnsubscribeClick" IsTabStop="False" />
+                        </StackPanel>
+
+                        <!-- Remote images blocked banner -->
+                        <StackPanel x:Name="RemoteImagesBanner" Orientation="Horizontal" Spacing="8" Visibility="Collapsed" Margin="0,4,0,0">
+                            <TextBlock x:Name="RemoteImagesText" FontSize="12" VerticalAlignment="Center" />
+                            <Button x:Name="LoadImagesButton" Content="Load Images" FontSize="11.5" Height="24"
+                                    Padding="8,0" CornerRadius="4" BorderThickness="1" Click="OnLoadImagesClick" IsTabStop="False" />
+                            <Button x:Name="AlwaysLoadImagesButton" Content="Always from sender" FontSize="11.5" Height="24"
+                                    Padding="8,0" CornerRadius="4" BorderThickness="0" Click="OnAlwaysLoadImagesClick"
+                                    Visibility="Collapsed" IsTabStop="False" />
+                        </StackPanel>
+                    </StackPanel>
                 </Grid>
 
+                <!-- WebView2 + Find bar + Empty / Multi-select / Error overlays -->
                 <Grid Grid.Row="1">
                     <WebView2 x:Name="ReaderWebView" Visibility="Collapsed" />
+
+                    <!-- Floating Find-in-Conversation bar (Ctrl+F) -->
+                    <Border x:Name="FindBar" Visibility="Collapsed"
+                            HorizontalAlignment="Right" VerticalAlignment="Top"
+                            Margin="0,10,18,0" Padding="8,6" CornerRadius="8" BorderThickness="1">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBox x:Name="FindBox" PlaceholderText="Find in conversation" Width="210"
+                                     Height="26" MinHeight="26" FontSize="12" Padding="8,3" CornerRadius="5"
+                                     BorderThickness="1" TextChanged="OnFindTextChanged" KeyDown="OnFindKeyDown" />
+                            <TextBlock x:Name="FindStatusText" Text="No matches" FontSize="11.5"
+                                       Visibility="Collapsed" VerticalAlignment="Center" Margin="2,0" />
+                            <Button x:Name="FindPrevButton" Content="↑" FontSize="11.5" Width="26" Height="26"
+                                    Padding="0" CornerRadius="4" BorderThickness="1" Click="OnFindPrevClick" IsTabStop="False" />
+                            <Button x:Name="FindNextButton" Content="↓" FontSize="11.5" Width="26" Height="26"
+                                    Padding="0" CornerRadius="4" BorderThickness="1" Click="OnFindNextClick" IsTabStop="False" />
+                            <Button x:Name="FindCloseButton" Content="Esc" FontSize="11" Height="26"
+                                    Padding="8,0" CornerRadius="4" BorderThickness="1" Click="OnFindCloseClick" IsTabStop="False" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Empty / Multi-select / Open-failure state -->
                     <StackPanel x:Name="ReaderEmptyState"
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
                                 Spacing="8">
                         <TextBlock x:Name="ReaderEmptyTitle" Text="Press J / K to move, Enter to open"
-                                   FontSize="13.5" HorizontalAlignment="Center" />
-                        <TextBlock x:Name="ReaderEmptySub" Text="One reused locked-down WebView2 · scripts off · remote loads blocked"
-                                   FontSize="11.5" HorizontalAlignment="Center" />
+                                   FontSize="14" HorizontalAlignment="Center" />
+                        <TextBlock x:Name="ReaderEmptySub" Text="Scripts off · remote images blocked until you allow"
+                                   FontSize="12" HorizontalAlignment="Center" />
+                        <Button x:Name="ReaderRetryButton" Content="Try Again" FontSize="12" Height="28"
+                                Padding="12,0" CornerRadius="5" BorderThickness="1" Visibility="Collapsed"
+                                HorizontalAlignment="Center" Click="OnReaderRetryClick" IsTabStop="False" />
                     </StackPanel>
                 </Grid>
             </Grid>
         </Grid>
 
-        <!-- Minimal keyboard hint & spike telemetry footer -->
+        <!-- Minimal keyboard hint & status footer -->
         <Grid x:Name="FooterGrid" Grid.Row="2" Padding="14,0" BorderThickness="0,1,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="FooterHints"
-                       Text="J / K move   Enter open   / search   Esc list   T dark/light"
+                       Text="J/K move · Enter open · E archive · # trash · U read · S star · Z undo · / search · Ctrl+F find · Ctrl+Shift+T theme"
                        FontSize="11"
+                       TextTrimming="CharacterEllipsis"
                        VerticalAlignment="Center" />
             <TextBlock x:Name="FooterStats"
                        Grid.Column="1"
                        FontSize="11"
                        FontFamily="Cascadia Mono, Consolas"
-                       VerticalAlignment="Center" />
+                       VerticalAlignment="Center"
+                       Margin="12,0,0,0" />
         </Grid>
+
+        <!-- Extensible overlay host for W2 (Palette/Help), W3 (Compose/Welcome), W5 (Calendar) -->
+        <Grid x:Name="OverlayHostGrid" Grid.Row="0" Grid.RowSpan="3" Visibility="Collapsed" />
     </Grid>
 </Window>

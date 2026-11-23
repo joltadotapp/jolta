@@ -14,28 +14,50 @@ public sealed class ThreadItem : INotifyPropertyChanged
 {
     public ThreadRow Row { get; }
     private bool _isFocused;
+    private bool _isPicked;
+    private bool _listHasKeyboard;
     private GraphiteTheme _theme;
 
-    public ThreadItem(ThreadRow row, GraphiteTheme theme, bool isFocused)
+    public ThreadItem(ThreadRow row, GraphiteTheme theme, bool isFocused, bool isPicked, bool listHasKeyboard)
     {
         Row = row;
         _theme = theme;
         _isFocused = isFocused;
+        _isPicked = isPicked;
+        _listHasKeyboard = listHasKeyboard;
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public long ThreadId => Row.ThreadId;
     public bool IsUnread => Row.UnreadCount > 0;
+    public bool IsVip => Row.Vip;
     public string SenderDisplay => string.IsNullOrEmpty(Row.FromName) ? Row.FromAddr : Row.FromName;
     public string CountDisplay => Row.MessageCount > 1 ? Row.MessageCount.ToString() : "";
     public Visibility CountVisibility => Row.MessageCount > 1 ? Visibility.Visible : Visibility.Collapsed;
     public string SubjectDisplay => string.IsNullOrEmpty(Row.Subject) ? "(no subject)" : Row.Subject;
     public string SnippetDisplay => string.IsNullOrEmpty(Row.Snippet) ? "" : "  " + Row.Snippet;
     public string DateDisplay => GraphiteTheme.ShortDate(Row.Date);
-    public Visibility UnreadDotVisibility => IsUnread ? Visibility.Visible : Visibility.Collapsed;
     public Visibility StarVisibility => Row.Flagged ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ClipVisibility => Row.HasAttachments ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility NeedsReplyVisibility => Row.NeedsReply ? Visibility.Visible : Visibility.Collapsed;
+
+    public string InvitationChipText => Row.Invitation switch
+    {
+        InvitationState.Unanswered => "RSVP",
+        InvitationState.Answered a => a.Response switch
+        {
+            EventResponse.Accepted => "Accepted",
+            EventResponse.Tentative => "Maybe",
+            EventResponse.Declined => "Declined",
+            _ => "Invited",
+        },
+        InvitationState.Cancelled => "Cancelled",
+        _ => "",
+    };
+
+    public Visibility InvitationChipVisibility =>
+        !string.IsNullOrEmpty(InvitationChipText) ? Visibility.Visible : Visibility.Collapsed;
 
     public bool IsFocused
     {
@@ -44,6 +66,28 @@ public sealed class ThreadItem : INotifyPropertyChanged
         {
             if (_isFocused == value) return;
             _isFocused = value;
+            RaiseVisualChanges();
+        }
+    }
+
+    public bool IsPicked
+    {
+        get => _isPicked;
+        set
+        {
+            if (_isPicked == value) return;
+            _isPicked = value;
+            RaiseVisualChanges();
+        }
+    }
+
+    public bool ListHasKeyboard
+    {
+        get => _listHasKeyboard;
+        set
+        {
+            if (_listHasKeyboard == value) return;
+            _listHasKeyboard = value;
             RaiseVisualChanges();
         }
     }
@@ -57,8 +101,13 @@ public sealed class ThreadItem : INotifyPropertyChanged
     private void RaiseVisualChanges()
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsFocused)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsPicked)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowsCaret)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FocusVisibility)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(KeyHintsVisibility)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DateVisibility)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UnreadDotVisibility)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(VipVisibility)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RowBackground)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PrimaryBrush)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SecondaryBrush)));
@@ -67,11 +116,19 @@ public sealed class ThreadItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(AccentTextBrush)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StarBrush)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SeparatorBrush)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChipBorderBrush)));
     }
 
-    public Visibility FocusVisibility => _isFocused ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility DateVisibility => _isFocused ? Visibility.Collapsed : Visibility.Visible;
-    public Brush RowBackground => _isFocused ? _theme.FocusFillBrush : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+    public bool ShowsCaret => _isFocused && _listHasKeyboard;
+    public Visibility FocusVisibility => ShowsCaret ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility KeyHintsVisibility => ShowsCaret && !_isPicked ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility DateVisibility => KeyHintsVisibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+
+    // Lead slot priority matches macOS: caret > VIP seal > unread dot.
+    public Visibility VipVisibility => !ShowsCaret && IsVip ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility UnreadDotVisibility => !ShowsCaret && !IsVip && IsUnread ? Visibility.Visible : Visibility.Collapsed;
+
+    public Brush RowBackground => (_isFocused || _isPicked) ? _theme.FocusFillBrush : _theme.TransparentBrush;
     public Brush PrimaryBrush => IsUnread ? _theme.TextBrush : _theme.Text2Brush;
     public Brush SecondaryBrush => _theme.Text2Brush;
     public Brush TertiaryBrush => _theme.Text3Brush;
@@ -79,6 +136,7 @@ public sealed class ThreadItem : INotifyPropertyChanged
     public Brush AccentTextBrush => _theme.AccentTextBrush;
     public Brush StarBrush => _theme.StarBrush;
     public Brush SeparatorBrush => _theme.Line2Brush;
+    public Brush ChipBorderBrush => _theme.LineBrush;
     public FontWeight RowWeight => IsUnread ? FontWeights.SemiBold : FontWeights.Normal;
 }
 
@@ -93,11 +151,13 @@ public sealed class PagedThreadSource : IList, INotifyCollectionChanged
     private const int MaxCachedPages = 16;
 
     private readonly Core _core;
-    private readonly ListSort _sort = new(SortKey.Date, false);
+    private ListSort _sort = new(SortKey.Date, false);
     private string _query;
     private GraphiteTheme _theme;
     private int _count;
     private int _focusedIndex = -1;
+    private bool _listHasKeyboard = true;
+    private readonly HashSet<long> _pickedThreadIds = new();
 
     private readonly Dictionary<int, ThreadItem[]> _pages = new();
     private readonly LinkedList<int> _lru = new();
@@ -105,23 +165,27 @@ public sealed class PagedThreadSource : IList, INotifyCollectionChanged
 
     public int PagesFetched { get; private set; }
 
-    public PagedThreadSource(Core core, string query, GraphiteTheme theme)
+    public PagedThreadSource(Core core, string query, ListSort sort, GraphiteTheme theme)
     {
         _core = core;
         _query = query;
+        _sort = sort;
         _theme = theme;
-        Reload(query);
+        Reload(query, sort);
     }
 
     public event NotifyCollectionChangedEventHandler? CollectionChanged;
 
     public string Query => _query;
+    public ListSort Sort => _sort;
     public int FocusedIndex => _focusedIndex;
     public int CachedPageCount => _pages.Count;
+    public IReadOnlyCollection<long> PickedThreadIds => _pickedThreadIds;
 
-    public void Reload(string query)
+    public void Reload(string query, ListSort? sort = null)
     {
         _query = query;
+        if (sort is not null) _sort = sort;
         _pages.Clear();
         _lru.Clear();
         _lruNodes.Clear();
@@ -139,6 +203,16 @@ public sealed class PagedThreadSource : IList, INotifyCollectionChanged
         }
     }
 
+    public void SetListHasKeyboard(bool hasKeyboard)
+    {
+        if (_listHasKeyboard == hasKeyboard) return;
+        _listHasKeyboard = hasKeyboard;
+        foreach (var page in _pages.Values)
+        {
+            foreach (var item in page) item.ListHasKeyboard = hasKeyboard;
+        }
+    }
+
     public void SetFocusedIndex(int index)
     {
         if (index == _focusedIndex) return;
@@ -146,6 +220,38 @@ public sealed class PagedThreadSource : IList, INotifyCollectionChanged
         _focusedIndex = index;
         if (TryGetCached(prev, out var prevItem)) prevItem.IsFocused = false;
         if (TryGetCached(index, out var nextItem)) nextItem.IsFocused = true;
+    }
+
+    public void SetPickedThreadIds(IEnumerable<long> threadIds)
+    {
+        _pickedThreadIds.Clear();
+        foreach (var id in threadIds) _pickedThreadIds.Add(id);
+        foreach (var page in _pages.Values)
+        {
+            foreach (var item in page) item.IsPicked = _pickedThreadIds.Contains(item.ThreadId);
+        }
+    }
+
+    public bool TogglePickedAt(int index)
+    {
+        var item = GetItem(index);
+        if (item is null) return false;
+        if (!_pickedThreadIds.Remove(item.ThreadId))
+        {
+            _pickedThreadIds.Add(item.ThreadId);
+        }
+        item.IsPicked = _pickedThreadIds.Contains(item.ThreadId);
+        return item.IsPicked;
+    }
+
+    public void ClearPicked()
+    {
+        if (_pickedThreadIds.Count == 0) return;
+        _pickedThreadIds.Clear();
+        foreach (var page in _pages.Values)
+        {
+            foreach (var item in page) item.IsPicked = false;
+        }
     }
 
     public ThreadItem? GetItem(int index)
@@ -186,7 +292,12 @@ public sealed class PagedThreadSource : IList, INotifyCollectionChanged
         for (int i = 0; i < rows.Length; i++)
         {
             int globalIdx = pageIndex * PageSize + i;
-            items[i] = new ThreadItem(rows[i], _theme, globalIdx == _focusedIndex);
+            items[i] = new ThreadItem(
+                rows[i],
+                _theme,
+                isFocused: globalIdx == _focusedIndex,
+                isPicked: _pickedThreadIds.Contains(rows[i].ThreadId),
+                listHasKeyboard: _listHasKeyboard);
         }
 
         _pages[pageIndex] = items;

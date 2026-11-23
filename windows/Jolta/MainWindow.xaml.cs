@@ -8,27 +8,24 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 using Windows.System;
+using WinRT.Interop;
 
 namespace Jolta;
 
-internal sealed class SpikeCoreListener : CoreListener
-{
-    public void OnEvent(CoreEvent @event)
-    {
-        // Spike is read-only against synthetic data; events are ignored.
-    }
-}
-
 public sealed partial class MainWindow : Window
 {
-    private readonly Core _core;
+    public AppModel Model { get; }
+    public ThemeStore ThemeStore { get; }
+    public KeyRouter KeyRouter { get; }
+
     private readonly PagedThreadSource _source;
     private readonly ReaderController _reader;
-    private GraphiteTheme _theme;
     private int _focusedIndex = -1;
     private bool _reportedLaunch;
     private bool _firstOpenRecorded;
-    private long _openSeq;
+    private bool _accountsCollapsed;
+    private long _renderSeq;
+    private long? _renderedThreadId;
     private readonly List<string> _timings = new();
 
     public MainWindow()
@@ -36,34 +33,77 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
 
         var opts = LaunchOptions.Current;
-        _theme = opts.StartLight ? GraphiteTheme.Light : GraphiteTheme.Dark;
+        ThemeStore = new ThemeStore();
+        ThemeStore.AttachDispatcher(DispatcherQueue);
 
         ConfigureWindowChrome();
 
-        var openCoreSw = Stopwatch.StartNew();
-        _core = Core.Open(opts.DataDir, new SpikeCoreListener());
-        openCoreSw.Stop();
-        RecordTiming($"core_open_ms={openCoreSw.Elapsed.TotalMilliseconds:F2}");
+        Model = new AppModel(DispatcherQueue, ThemeStore, opts);
+        RecordTiming($"core_open_ms={Model.CoreOpenMs:F2}");
 
-        _reader = new ReaderController(ReaderWebView, _core, _theme);
-        _source = new PagedThreadSource(_core, opts.InitialQuery, _theme);
+        _reader = new ReaderController(ReaderWebView, Model.Core, ThemeStore.Active);
+        _source = new PagedThreadSource(Model.Core, Model.Query, Model.Sort, ThemeStore.Active);
         ThreadListView.ItemsSource = _source;
 
-        LoadSidebarInfo();
-        ApplyTheme();
+        KeyRouter = new KeyRouter
+        {
+            IsTextInputFocused = () =>
+                SearchBox.FocusState != FocusState.Unfocused ||
+                FindBox.FocusState != FocusState.Unfocused ||
+                KeyRouter.IsElementTextInput(FocusManager.GetFocusedElement(Content.XamlRoot)),
+        };
+
+        WireEvents();
 
         if (!string.IsNullOrEmpty(opts.InitialQuery))
         {
             SearchBox.Text = opts.InitialQuery;
         }
 
+        RebuildSidebar();
+        RefreshListHeaderAndTabs();
+        RefreshSyncFooter();
+        ApplyTheme();
+
         if (_source.Count > 0)
         {
-            SetFocusRow(0, scrollIntoView: false);
+            SetFocusRow(0, scrollIntoView: false, autoOpen: false);
+        }
+        else
+        {
+            UpdateEmptyStates();
         }
 
         RootGrid.Loaded += OnRootLoaded;
+        Activated += OnWindowActivated;
         Closed += OnWindowClosed;
+    }
+
+    private void WireEvents()
+    {
+        ThemeStore.Changed += ApplyTheme;
+        KeyRouter.CommandInvoked += OnMailCommand;
+
+        Model.AccountsChanged += () =>
+        {
+            RebuildSidebar();
+            RefreshListHeaderAndTabs();
+            RefreshSyncFooter();
+        };
+
+        Model.ListChanged += OnModelListChanged;
+        Model.OpenThreadChanged += () => _currentRenderTask = RenderOpenThreadAsync();
+        Model.SyncStateChanged += RefreshSyncFooter;
+        Model.ToastChanged += RefreshToast;
+        Model.FindRequested += OpenFindBar;
+        Model.ReaderScrollRequested += pages => _ = _reader.ScrollPagesAsync(pages);
+        Model.ZoomChanged += OnZoomChanged;
+        Model.SidebarToggled += ApplySidebarCollapse;
+
+        _reader.AttachmentClicked += (msgId, idx) => _ = Model.OpenAttachmentAsync(msgId, idx);
+        _reader.SaveAllAttachmentsClicked += msgId => _ = Model.SaveAttachmentsAsync(msgId, WindowNative.GetWindowHandle(this));
+        _reader.ExternalLinkClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
+        _reader.JoinMeetingClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
     }
 
     private void ConfigureWindowChrome()
@@ -71,106 +111,680 @@ public sealed partial class MainWindow : Window
         Title = "Jolta";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarGrid);
-
-        AppWindow.Resize(new SizeInt32(1280, 820));
+        AppWindow.Resize(new SizeInt32(1320, 840));
     }
 
-    private void LoadSidebarInfo()
+    private void ApplySidebarCollapse()
     {
-        try
-        {
-            var accounts = _core.Accounts();
-            AccountAddress.Text = accounts.Length > 0 ? accounts[0].Address : "(no account)";
-            AllMailCount.Text = _core.QueryCount("").ToString("N0");
-            InboxCount.Text = _core.QueryCount("in:inbox").ToString("N0");
-            UnreadCount.Text = _core.QueryCount("is:unread").ToString("N0");
-            StarredCount.Text = _core.QueryCount("is:starred").ToString("N0");
-        }
-        catch (Exception ex)
-        {
-            AccountAddress.Text = ex.Message;
-        }
-        UpdateCountBadge();
-    }
-
-    private void UpdateCountBadge()
-    {
-        CountBadge.Text = $"{_source.Count:N0} threads · {_source.CachedPageCount}p cached";
+        SidebarCol.Width = Model.SidebarCollapsed ? new GridLength(0) : new GridLength(212);
+        Divider1Col.Width = Model.SidebarCollapsed ? new GridLength(0) : new GridLength(1);
     }
 
     private void ApplyTheme()
     {
-        RootGrid.RequestedTheme = _theme.IsDark ? ElementTheme.Dark : ElementTheme.Light;
-        RootGrid.Background = _theme.BgBrush;
-        TitleBarGrid.Background = _theme.SideBrush;
-        TitleBarGrid.BorderBrush = _theme.LineBrush;
-        WordmarkText.Foreground = _theme.TextBrush;
-        SpikeBadge.Foreground = _theme.Text3Brush;
-        CountBadge.Foreground = _theme.Text3Brush;
+        var t = ThemeStore.Active;
 
-        SearchBox.Background = _theme.RaiseBrush;
-        SearchBox.BorderBrush = _theme.LineBrush;
-        SearchBox.Foreground = _theme.TextBrush;
-        SearchBox.Resources["TextControlBorderBrushFocused"] = _theme.AccentBrush;
+        RootGrid.RequestedTheme = t.IsDark ? ElementTheme.Dark : ElementTheme.Light;
+        RootGrid.Background = t.BgBrush;
 
-        ThemeButton.Content = _theme.IsDark ? "Light" : "Dark";
-        ThemeButton.Background = _theme.RaiseBrush;
-        ThemeButton.BorderBrush = _theme.LineBrush;
-        ThemeButton.Foreground = _theme.Text2Brush;
+        TitleBarGrid.Background = t.SideBrush;
+        TitleBarGrid.BorderBrush = t.LineBrush;
+        WordmarkText.Foreground = t.TextBrush;
+        CountBadge.Foreground = t.Text3Brush;
 
-        SidebarGrid.Background = _theme.SideBrush;
-        SidebarSectionMail.Foreground = _theme.Text3Brush;
-        AccountLabel.Foreground = _theme.Text3Brush;
-        AccountAddress.Foreground = _theme.Text2Brush;
+        SearchBox.Background = t.RaiseBrush;
+        SearchBox.BorderBrush = t.LineBrush;
+        SearchBox.Foreground = t.TextBrush;
+        SearchBox.Resources["TextControlBorderBrushFocused"] = t.AccentBrush;
 
-        StyleNavButton(NavAllMail, AllMailCount, _source.Query == "");
-        StyleNavButton(NavInbox, InboxCount, _source.Query == "in:inbox");
-        StyleNavButton(NavUnread, UnreadCount, _source.Query == "is:unread");
-        StyleNavButton(NavStarred, StarredCount, _source.Query == "is:starred");
+        ThemeButton.Content = t.IsDark ? "Light" : "Dark";
+        ThemeButton.Background = t.RaiseBrush;
+        ThemeButton.BorderBrush = t.LineBrush;
+        ThemeButton.Foreground = t.Text2Brush;
 
-        Divider1.Background = _theme.LineBrush;
-        Divider2.Background = _theme.LineBrush;
-        ListPaneGrid.Background = _theme.BgBrush;
-        ReaderPaneGrid.Background = _theme.ReaderBrush;
-        ReaderHeaderGrid.Background = _theme.ReaderBrush;
-        ReaderHeaderGrid.BorderBrush = _theme.Line2Brush;
-        ReaderSubjectText.Foreground = _theme.TextBrush;
-        ReaderMetaText.Foreground = _theme.Text3Brush;
-        ReaderEmptyTitle.Foreground = _theme.Text2Brush;
-        ReaderEmptySub.Foreground = _theme.Text3Brush;
+        SidebarGrid.Background = t.SideBrush;
+        SyncFooterGrid.Background = t.SideBrush;
+        SyncFooterGrid.BorderBrush = t.Line2Brush;
+        SyncRetryButton.Background = t.RaiseBrush;
+        SyncRetryButton.BorderBrush = t.LineBrush;
+        SyncRetryButton.Foreground = t.Text2Brush;
 
-        FooterGrid.Background = _theme.SideBrush;
-        FooterGrid.BorderBrush = _theme.LineBrush;
-        FooterHints.Foreground = _theme.Text3Brush;
-        FooterStats.Foreground = _theme.Text3Brush;
+        Divider1.Background = t.LineBrush;
+        Divider2.Background = t.LineBrush;
+
+        ListPaneGrid.Background = t.BgBrush;
+        ListHeaderGrid.Background = t.BgBrush;
+        ListHeaderGrid.BorderBrush = t.Line2Brush;
+        ListTitleText.Foreground = t.TextBrush;
+        ListUnreadText.Foreground = t.Text3Brush;
+        SortButton.Background = t.RaiseBrush;
+        SortButton.BorderBrush = t.LineBrush;
+        SortButton.Foreground = t.Text2Brush;
+
+        TabStripGrid.Background = t.BgBrush;
+        TabStripGrid.BorderBrush = t.Line2Brush;
+        TabStripHint.Foreground = t.Text3Brush;
+
+        ListEmptyTitle.Foreground = t.Text2Brush;
+        ListEmptySub.Foreground = t.Text3Brush;
+
+        ToastBanner.Background = t.RaiseBrush;
+        ToastBanner.BorderBrush = t.LineBrush;
+        ToastText.Foreground = t.TextBrush;
+        ToastUndoButton.Background = t.BgBrush;
+        ToastUndoButton.BorderBrush = t.AccentBrush;
+        ToastUndoButton.Foreground = t.AccentTextBrush;
+
+        ReaderPaneGrid.Background = t.ReaderBrush;
+        ReaderHeaderGrid.Background = t.ReaderBrush;
+        ReaderHeaderGrid.BorderBrush = t.Line2Brush;
+        ReaderSubjectText.Foreground = t.TextBrush;
+        ReaderMetaText.Foreground = t.Text3Brush;
+        ReaderZoomBadge.Foreground = t.AccentTextBrush;
+        ReaderMsgCountText.Foreground = t.Text3Brush;
+
+        UnsubscribeButton.Background = t.RaiseBrush;
+        UnsubscribeButton.BorderBrush = t.LineBrush;
+        UnsubscribeButton.Foreground = t.Text2Brush;
+
+        RemoteImagesText.Foreground = t.Text2Brush;
+        LoadImagesButton.Background = t.RaiseBrush;
+        LoadImagesButton.BorderBrush = t.LineBrush;
+        LoadImagesButton.Foreground = t.TextBrush;
+        AlwaysLoadImagesButton.Background = t.TransparentBrush;
+        AlwaysLoadImagesButton.Foreground = t.Text2Brush;
+
+        FindBar.Background = t.RaiseBrush;
+        FindBar.BorderBrush = t.LineBrush;
+        FindBox.Background = t.BgBrush;
+        FindBox.BorderBrush = t.LineBrush;
+        FindBox.Foreground = t.TextBrush;
+        FindBox.Resources["TextControlBorderBrushFocused"] = t.AccentBrush;
+        FindStatusText.Foreground = t.Text3Brush;
+        foreach (var btn in new[] { FindPrevButton, FindNextButton, FindCloseButton })
+        {
+            btn.Background = t.BgBrush;
+            btn.BorderBrush = t.LineBrush;
+            btn.Foreground = t.Text2Brush;
+        }
+
+        ReaderEmptyTitle.Foreground = t.Text2Brush;
+        ReaderEmptySub.Foreground = t.Text3Brush;
+        ReaderRetryButton.Background = t.RaiseBrush;
+        ReaderRetryButton.BorderBrush = t.LineBrush;
+        ReaderRetryButton.Foreground = t.TextBrush;
+
+        FooterGrid.Background = t.SideBrush;
+        FooterGrid.BorderBrush = t.LineBrush;
+        FooterHints.Foreground = t.Text3Brush;
+        FooterStats.Foreground = t.Text3Brush;
 
         var titleBar = AppWindow.TitleBar;
         titleBar.ButtonBackgroundColor = Colors.Transparent;
         titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-        titleBar.ButtonForegroundColor = _theme.Text2;
-        titleBar.ButtonHoverForegroundColor = _theme.Text;
-        titleBar.ButtonHoverBackgroundColor = _theme.HoverFill;
+        titleBar.ButtonForegroundColor = t.Text2;
+        titleBar.ButtonHoverForegroundColor = t.Text;
+        titleBar.ButtonHoverBackgroundColor = t.HoverFill;
 
-        _source.SetTheme(_theme);
-        _ = _reader.ApplyThemeAsync(_theme);
+        RebuildSidebar();
+        RefreshListHeaderAndTabs();
+        RefreshSyncFooter();
+        _source.SetTheme(t);
+        _ = _reader.ApplyThemeAsync(t, ThemeStore.TextSize);
     }
 
-    private void StyleNavButton(Button button, TextBlock count, bool active)
+    // MARK: - Sidebar
+
+    private void RebuildSidebar()
     {
-        button.Background = active ? _theme.FocusFillBrush : new SolidColorBrush(Colors.Transparent);
-        button.Foreground = active ? _theme.TextBrush : _theme.Text2Brush;
-        count.Foreground = active ? _theme.Text2Brush : _theme.Text3Brush;
+        var t = ThemeStore.Active;
+        SidebarNavPanel.Children.Clear();
+
+        // Top primary destinations
+        SidebarNavPanel.Children.Add(MakeNavRow(
+            title: "Inbox",
+            count: Model.UnreadCount("in:inbox"),
+            selected: Model.Source is ListSource.UnifiedInbox,
+            onClick: () => SwitchSource(new ListSource.UnifiedInbox()),
+            contextList: new ListSource.UnifiedInbox()));
+
+        SidebarNavPanel.Children.Add(MakeNavRow(
+            title: "Starred",
+            count: 0,
+            selected: Model.Source is ListSource.Starred,
+            onClick: () => SwitchSource(new ListSource.Starred())));
+
+        SidebarNavPanel.Children.Add(MakeNavRow(
+            title: "All Mail",
+            count: 0,
+            selected: Model.Source is ListSource.AllMail,
+            onClick: () => SwitchSource(new ListSource.AllMail())));
+
+        // Mailboxes by role
+        var roles = Model.Roles;
+        if (roles.Count > 0)
+        {
+            SidebarNavPanel.Children.Add(MakeSectionLabel("MAILBOXES"));
+            foreach (var role in roles)
+            {
+                var roleSource = new ListSource.Role(role);
+                int unread = role == "drafts" ? 0 : Model.UnreadCount($"in:{role}");
+                SidebarNavPanel.Children.Add(MakeNavRow(
+                    title: roleSource.Title,
+                    count: unread,
+                    selected: Equals(Model.Source, roleSource),
+                    onClick: () => SwitchSource(roleSource),
+                    contextList: roleSource));
+            }
+        }
+
+        // Scheduled outbox
+        if (Model.Scheduled.Count > 0)
+        {
+            SidebarNavPanel.Children.Add(MakeSectionLabel("SCHEDULED"));
+            foreach (var s in Model.Scheduled)
+            {
+                var title = string.IsNullOrEmpty(s.Subject) ? "(no subject)" : s.Subject;
+                SidebarNavPanel.Children.Add(MakeNavRow(
+                    title: title,
+                    count: 0,
+                    selected: false,
+                    onClick: () => Model.ShowToast($"Scheduled for {GraphiteTheme.WakeDate(s.SendAt)}"),
+                    timePrefix: GraphiteTheme.WakeDate(s.SendAt)));
+            }
+        }
+
+        // Next to wake (snoozed)
+        if (Model.Snoozed.Count > 0)
+        {
+            SidebarNavPanel.Children.Add(MakeSectionLabel("NEXT TO WAKE"));
+            foreach (var s in Model.Snoozed.Take(5))
+            {
+                var threadId = s.ThreadId;
+                SidebarNavPanel.Children.Add(MakeNavRow(
+                    title: string.IsNullOrEmpty(s.Subject) ? "(no subject)" : s.Subject,
+                    count: 0,
+                    selected: Model.Source is ListSource.Role { RoleName: "snoozed" } && Model.SelectedThreadId == threadId,
+                    onClick: () =>
+                    {
+                        SwitchSource(new ListSource.Role("snoozed"));
+                        _ = Model.OpenThreadAsync(threadId);
+                    },
+                    timePrefix: GraphiteTheme.WakeDate(s.WakeAt)));
+            }
+        }
+
+        // Accounts + per-account mailboxes
+        if (Model.Accounts.Count > 0)
+        {
+            int accountUnread = Model.Accounts
+                .SelectMany(a => a.Mailboxes)
+                .Where(m => !m.Hidden && (m.Role is null || m.Role == "inbox"))
+                .Sum(m => (int)m.Unread);
+
+            var accHeaderBtn = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Background = t.TransparentBrush,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(8, 12, 8, 4),
+                IsTabStop = false,
+            };
+            var accHeaderGrid = new Grid();
+            accHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            accHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var accLabel = new TextBlock
+            {
+                Text = _accountsCollapsed ? "ACCOUNTS ▸" : "ACCOUNTS ▾",
+                FontSize = 10,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                CharacterSpacing = 60,
+                Foreground = t.Text3Brush,
+            };
+            accHeaderGrid.Children.Add(accLabel);
+            if (_accountsCollapsed && accountUnread > 0)
+            {
+                var badge = new TextBlock
+                {
+                    Text = accountUnread.ToString("N0"),
+                    FontSize = 10.5,
+                    FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                    Foreground = t.Text3Brush,
+                };
+                Grid.SetColumn(badge, 1);
+                accHeaderGrid.Children.Add(badge);
+            }
+            accHeaderBtn.Content = accHeaderGrid;
+            accHeaderBtn.Click += (_, _) =>
+            {
+                _accountsCollapsed = !_accountsCollapsed;
+                RebuildSidebar();
+            };
+            SidebarNavPanel.Children.Add(accHeaderBtn);
+
+            if (!_accountsCollapsed)
+            {
+                foreach (var acc in Model.Accounts)
+                {
+                    var folders = acc.Mailboxes.Where(m => m.Role is null || m.Role == "inbox").ToArray();
+                    var hidden = folders.Where(m => m.Hidden).ToArray();
+
+                    var headerGrid = new Grid { Margin = new Thickness(8, 4, 8, 2), Height = 24 };
+                    headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var addrText = new TextBlock
+                    {
+                        Text = acc.Title,
+                        FontSize = 12,
+                        FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+                        Foreground = t.TextBrush,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    headerGrid.Children.Add(addrText);
+
+                    var provText = new TextBlock
+                    {
+                        Text = Model.SyncingAccountIds.Contains(acc.Id) ? "syncing…" : acc.Account.Provider,
+                        FontSize = 10.5,
+                        Foreground = t.Text3Brush,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(6, 0, 0, 0),
+                    };
+                    Grid.SetColumn(provText, 1);
+                    headerGrid.Children.Add(provText);
+
+                    if (hidden.Length > 0)
+                    {
+                        var flyout = new MenuFlyout();
+                        var sub = new MenuFlyoutSubItem { Text = "Show Hidden Folder" };
+                        foreach (var hb in hidden)
+                        {
+                            var captured = hb;
+                            var item = new MenuFlyoutItem { Text = hb.Name };
+                            item.Click += (_, _) => Model.SetMailboxHidden(captured, false);
+                            sub.Items.Add(item);
+                        }
+                        flyout.Items.Add(sub);
+                        headerGrid.ContextFlyout = flyout;
+                    }
+
+                    SidebarNavPanel.Children.Add(headerGrid);
+
+                    foreach (var box in folders.Where(m => !m.Hidden))
+                    {
+                        var boxSource = new ListSource.Mailbox(box.Id, box.Name);
+                        SidebarNavPanel.Children.Add(MakeNavRow(
+                            title: box.Name,
+                            count: (int)box.Unread,
+                            selected: Equals(Model.Source, boxSource),
+                            onClick: () => SwitchSource(boxSource),
+                            indent: 14,
+                            contextList: boxSource,
+                            hideableMailbox: box.Role != "inbox" ? box : null));
+                    }
+                }
+            }
+        }
     }
+
+    private TextBlock MakeSectionLabel(string text) => new()
+    {
+        Text = text,
+        FontSize = 10,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        CharacterSpacing = 60,
+        Foreground = ThemeStore.Active.Text3Brush,
+        Margin = new Thickness(8, 12, 8, 4),
+    };
+
+    private Button MakeNavRow(
+        string title,
+        int count,
+        bool selected,
+        Action onClick,
+        double indent = 0,
+        string? timePrefix = null,
+        ListSource? contextList = null,
+        MailboxInfo? hideableMailbox = null)
+    {
+        var t = ThemeStore.Active;
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        if (!string.IsNullOrEmpty(timePrefix))
+        {
+            var timeBlock = new TextBlock
+            {
+                Text = timePrefix,
+                FontSize = 10.5,
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                Foreground = t.Text3Brush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0),
+                Width = 52,
+            };
+            grid.Children.Add(timeBlock);
+        }
+
+        var label = new TextBlock
+        {
+            Text = title,
+            FontSize = 12.5,
+            FontWeight = selected ? Microsoft.UI.Text.FontWeights.Medium : Microsoft.UI.Text.FontWeights.Normal,
+            Foreground = selected ? t.TextBrush : t.Text2Brush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(label, 1);
+        grid.Children.Add(label);
+
+        if (count > 0)
+        {
+            var badge = new TextBlock
+            {
+                Text = count.ToString("N0"),
+                FontSize = 11,
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                Foreground = selected ? t.Text2Brush : t.Text3Brush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0),
+            };
+            Grid.SetColumn(badge, 2);
+            grid.Children.Add(badge);
+        }
+
+        var btn = new Button
+        {
+            Content = grid,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Height = 28,
+            Padding = new Thickness(10 + indent, 0, 10, 0),
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(0),
+            Background = selected ? t.FocusFillBrush : t.TransparentBrush,
+            IsTabStop = false,
+        };
+        btn.Click += (_, _) =>
+        {
+            onClick();
+            ThreadListView.Focus(FocusState.Programmatic);
+        };
+
+        if (contextList is not null || hideableMailbox is not null)
+        {
+            var flyout = new MenuFlyout();
+            if (contextList is not null)
+            {
+                var markAll = new MenuFlyoutItem { Text = "Mark All as Read" };
+                markAll.Click += (_, _) => Model.MarkAllRead(contextList);
+                flyout.Items.Add(markAll);
+
+                if (Model.TrashFolders(contextList).Length > 0)
+                {
+                    var emptyItem = new MenuFlyoutItem { Text = "Empty Trash…" };
+                    emptyItem.Click += (_, _) => _ = ConfirmAndEmptyTrashAsync(contextList);
+                    flyout.Items.Add(emptyItem);
+                }
+            }
+            if (hideableMailbox is not null)
+            {
+                if (flyout.Items.Count > 0) flyout.Items.Add(new MenuFlyoutSeparator());
+                var hideItem = new MenuFlyoutItem { Text = "Hide Folder" };
+                hideItem.Click += (_, _) => Model.SetMailboxHidden(hideableMailbox, true);
+                flyout.Items.Add(hideItem);
+            }
+            btn.ContextFlyout = flyout;
+        }
+
+        return btn;
+    }
+
+    private void SwitchSource(ListSource source)
+    {
+        if (!string.IsNullOrEmpty(SearchBox.Text))
+        {
+            SearchBox.Text = "";
+        }
+        Model.SetSearch("");
+        Model.SetSource(source);
+    }
+
+    private void RefreshSyncFooter()
+    {
+        var t = ThemeStore.Active;
+        if (Model.SyncErrors.Count > 0)
+        {
+            var first = Model.SyncErrors.OrderBy(kv => kv.Key).First();
+            var name = Model.Accounts.FirstOrDefault(a => a.Id == first.Key)?.Title ?? "An account";
+            var more = Model.SyncErrors.Count > 1 ? $" (+{Model.SyncErrors.Count - 1})" : "";
+            SyncStatusDot.Fill = t.WarningTextBrush;
+            SyncStatusText.Text = $"{name} can't sync{more}";
+            SyncStatusText.Foreground = t.Text2Brush;
+            SyncErrorDetail.Text = first.Value;
+            SyncErrorDetail.Foreground = t.Text3Brush;
+            SyncErrorRow.Visibility = Visibility.Visible;
+        }
+        else if (!string.IsNullOrEmpty(Model.LastError))
+        {
+            SyncStatusDot.Fill = t.DangerTextBrush;
+            SyncStatusText.Text = "Jolta couldn't read its data";
+            SyncStatusText.Foreground = t.Text2Brush;
+            SyncErrorDetail.Text = Model.LastError;
+            SyncErrorDetail.Foreground = t.Text3Brush;
+            SyncErrorRow.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            SyncErrorRow.Visibility = Visibility.Collapsed;
+            SyncStatusDot.Fill = Model.SyncingAccountIds.Count > 0 ? t.AccentBrush : t.Text2Brush;
+            SyncStatusText.Foreground = t.Text3Brush;
+            SyncStatusText.Text =
+                Model.WaitingForEngine ? "Another program is syncing…" :
+                Model.SyncingAccountIds.Count > 0 ? "Syncing…" :
+                Model.LastSynced is { } dt ? $"Synced {dt.ToLocalTime():HH:mm}" :
+                Model.Accounts.Count == 0 ? "No accounts yet" : "Up to date";
+        }
+    }
+
+    // MARK: - List Header, Split Sections & Search Scope
+
+    private void RefreshListHeaderAndTabs()
+    {
+        var t = ThemeStore.Active;
+        bool searching = !string.IsNullOrWhiteSpace(Model.SearchText);
+        ListTitleText.Text = searching ? "Search" : Model.Source.Title;
+
+        int unread = Model.UnreadCount(Model.Query);
+        ListUnreadText.Text = unread > 0 ? $"{unread:N0} unread" : "";
+
+        string dir = Model.Sort.Reversed ? "↑" : "↓";
+        string keyLabel = Model.Sort.Key switch
+        {
+            SortKey.Sender => "Sender",
+            SortKey.Subject => "Subject",
+            _ => "Date",
+        };
+        SortButton.Content = $"{keyLabel} {dir}";
+
+        TabStripTabs.Children.Clear();
+        if (Model.ShowsSections)
+        {
+            TabStripGrid.Visibility = Visibility.Visible;
+            TabStripHint.Text = "Tab next";
+            TabStripTabs.Children.Add(MakeStripTab(
+                name: "Everything",
+                unread: Model.UnreadCount("in:inbox"),
+                selected: Model.ActiveSection is null,
+                onClick: () => Model.SetSection(null)));
+
+            foreach (var sec in Model.Sections)
+            {
+                var captured = sec;
+                TabStripTabs.Children.Add(MakeStripTab(
+                    name: sec.Name,
+                    unread: Model.UnreadCount($"in:inbox {sec.Query}"),
+                    selected: Model.ActiveSection?.Id == sec.Id,
+                    onClick: () => Model.SetSection(captured)));
+            }
+        }
+        else if (Model.ShowsSearchScope)
+        {
+            TabStripGrid.Visibility = Visibility.Visible;
+            TabStripHint.Text = "Tab switch";
+            var q = Model.SearchText.Trim();
+            TabStripTabs.Children.Add(MakeStripTab(
+                name: "All mail",
+                unread: Model.UnreadCount(JoltaFfiMethods.SearchWithin("", q)),
+                selected: Model.SearchScope == SearchScope.AllMail,
+                onClick: () => Model.SetSearchScope(SearchScope.AllMail)));
+            TabStripTabs.Children.Add(MakeStripTab(
+                name: Model.Source.Title,
+                unread: Model.UnreadCount(JoltaFfiMethods.SearchWithin(Model.Source.Query, q)),
+                selected: Model.SearchScope == SearchScope.List,
+                onClick: () => Model.SetSearchScope(SearchScope.List)));
+        }
+        else
+        {
+            TabStripGrid.Visibility = Visibility.Collapsed;
+        }
+
+        UpdateCountBadge();
+    }
+
+    private Button MakeStripTab(string name, int unread, bool selected, Action onClick)
+    {
+        var t = ThemeStore.Active;
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = name,
+            FontSize = 12,
+            FontWeight = selected ? Microsoft.UI.Text.FontWeights.Medium : Microsoft.UI.Text.FontWeights.Normal,
+            Foreground = selected ? t.TextBrush : t.Text3Brush,
+        });
+        if (unread > 0)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = unread.ToString("N0"),
+                FontSize = 10.5,
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                Foreground = t.Text3Brush,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+        }
+
+        var btn = new Button
+        {
+            Content = panel,
+            Height = 26,
+            Padding = new Thickness(9, 0, 9, 0),
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(0, 0, 0, selected ? 2 : 0),
+            BorderBrush = selected ? t.Text2Brush : t.TransparentBrush,
+            Background = selected ? t.FocusFillBrush : t.TransparentBrush,
+            IsTabStop = false,
+        };
+        btn.Click += (_, _) =>
+        {
+            onClick();
+            ThreadListView.Focus(FocusState.Programmatic);
+        };
+        return btn;
+    }
+
+    private void OnModelListChanged(bool fullReset)
+    {
+        int prevAnchor = Math.Max(0, _focusedIndex);
+        long? prevThreadId = Model.SelectedThreadId;
+        bool userChanged = Model.UserChangedList;
+        Model.UserChangedList = false;
+
+        var sw = Stopwatch.StartNew();
+        _source.Reload(Model.Query, Model.Sort);
+        sw.Stop();
+        Model.ListCount = _source.Count;
+
+        RefreshListHeaderAndTabs();
+        UpdateEmptyStates();
+
+        if (_source.Count == 0)
+        {
+            _focusedIndex = -1;
+            _source.ClearPicked();
+            Model.CloseThread();
+            FooterStats.Text = $"0 threads · {sw.Elapsed.TotalMilliseconds:F1} ms";
+            return;
+        }
+
+        if (fullReset)
+        {
+            _source.ClearPicked();
+            SetFocusRow(0, scrollIntoView: true, autoOpen: false);
+        }
+        else
+        {
+            // Keep focus on the previously open thread if still in the list; otherwise stay at same index if user archived/moved.
+            int nextIndex = -1;
+            if (prevThreadId is { } tid)
+            {
+                try
+                {
+                    var pos = Model.Core.ListPositions(Model.Query, Model.Sort, [tid]);
+                    if (pos.Length > 0) nextIndex = (int)pos[0];
+                }
+                catch { }
+            }
+            if (nextIndex >= 0)
+            {
+                SetFocusRow(nextIndex, scrollIntoView: false, autoOpen: false);
+            }
+            else if (userChanged)
+            {
+                int clamped = Math.Clamp(prevAnchor, 0, _source.Count - 1);
+                SetFocusRow(clamped, scrollIntoView: true, autoOpen: true);
+            }
+            else if (prevAnchor < _source.Count)
+            {
+                SetFocusRow(prevAnchor, scrollIntoView: false, autoOpen: false);
+            }
+        }
+
+        FooterStats.Text = $"{_source.Count:N0} threads · {sw.Elapsed.TotalMilliseconds:F1} ms";
+    }
+
+    private void UpdateEmptyStates()
+    {
+        bool empty = _source.Count == 0;
+        ListEmptyState.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        if (empty)
+        {
+            bool searching = !string.IsNullOrWhiteSpace(Model.SearchText);
+            ListEmptyTitle.Text = searching ? "No matching conversations" : $"Nothing in {Model.Source.Title}";
+            ListEmptySub.Text = searching ? "Try a different query or press Tab to change scope" : "Press / to search all mail";
+        }
+    }
+
+    private void UpdateCountBadge()
+    {
+        CountBadge.Text = $"{_source.Count:N0} threads";
+    }
+
+    // MARK: - Lifecycle & Benchmarks
 
     private async void OnRootLoaded(object sender, RoutedEventArgs e)
     {
-        // Always start keyboard focus on the message list, never the search box.
         ThreadListView.Focus(FocusState.Programmatic);
 
         if (!_reportedLaunch)
         {
             _reportedLaunch = true;
-            // Wait for the first real CompositionTarget.Rendering frame after Loaded.
             EventHandler<object>? onFrame = null;
             onFrame = (_, _) =>
             {
@@ -184,7 +798,6 @@ public sealed partial class MainWindow : Window
             CompositionTarget.Rendering += onFrame;
         }
 
-        // Pre-warm the single reused WebView2 in the background right after first paint.
         var opts = LaunchOptions.Current;
         if (opts.OpenFirst && _source.Count > 0)
         {
@@ -192,7 +805,7 @@ public sealed partial class MainWindow : Window
 
             if (opts.LeakCheckDonePath is not null)
             {
-                await Task.Delay(2500);
+                await Task.Delay(2000);
                 var status = _reader.LastLoadSucceeded ? "finished" : "failed";
                 var summary = $"{status} html_chars={ReaderMetaText.Text} blocked={_reader.BlockedRequestCount} cid_served={_reader.CidServedCount}";
                 RecordTiming($"leak_check={summary}");
@@ -204,6 +817,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
+            // Pre-warm the single locked-down WebView2 shell right after first paint.
             _ = _reader.EnsureInitializedAsync();
         }
 
@@ -225,15 +839,30 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void SetFocusRow(int index, bool scrollIntoView = true)
+    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    {
+        Model.SetWindowActive(args.WindowActivationState != WindowActivationState.Deactivated);
+    }
+
+    // MARK: - Selection & Opening Threads
+
+    private void SetFocusRow(int index, bool scrollIntoView = true, bool autoOpen = false)
     {
         if (_source.Count == 0) return;
         index = Math.Clamp(index, 0, _source.Count - 1);
         _focusedIndex = index;
         _source.SetFocusedIndex(index);
-        if (scrollIntoView && _source.GetItem(index) is { } item)
+        if (_source.GetItem(index) is { } item)
         {
-            ThreadListView.ScrollIntoView(item, ScrollIntoViewAlignment.Default);
+            Model.CursorRow = item.Row;
+            if (scrollIntoView)
+            {
+                ThreadListView.ScrollIntoView(item, ScrollIntoViewAlignment.Default);
+            }
+            if (autoOpen && _source.PickedThreadIds.Count <= 1)
+            {
+                _ = OpenFocusedThreadAsync();
+            }
         }
         UpdateCountBadge();
     }
@@ -244,41 +873,568 @@ public sealed partial class MainWindow : Window
         var item = _source.GetItem(_focusedIndex);
         if (item is null) return;
 
-        long seq = Interlocked.Increment(ref _openSeq);
         var totalSw = Stopwatch.StartNew();
-
+        _lastOpenSw = totalSw;
         var coreSw = Stopwatch.StartNew();
-        int utcOffset = (int)TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.Now).TotalSeconds;
-        ThreadView view;
-        try
+        var view = await Model.OpenThreadAsync(item.ThreadId);
+        coreSw.Stop();
+        _lastCoreMs = coreSw.Elapsed.TotalMilliseconds;
+
+        if (view is null) return;
+        if (_currentRenderTask is { } renderTask)
         {
-            view = await _core.OpenThread(item.ThreadId, GraphiteTheme.ReaderBaseCss, utcOffset);
+            await renderTask;
         }
-        catch (Exception ex)
+    }
+
+    private Stopwatch? _lastOpenSw;
+    private double _lastCoreMs;
+    private Task? _currentRenderTask;
+
+    private async Task RenderOpenThreadAsync()
+    {
+        long seq = Interlocked.Increment(ref _renderSeq);
+
+        if (Model.IsMultiSelection)
         {
-            ReaderSubjectText.Text = $"Error opening thread: {ex.Message}";
+            ReaderWebView.Visibility = Visibility.Collapsed;
+            ReaderEmptyState.Visibility = Visibility.Visible;
+            ReaderRetryButton.Visibility = Visibility.Collapsed;
+            ReaderSubMetaRow.Visibility = Visibility.Collapsed;
+            RemoteImagesBanner.Visibility = Visibility.Collapsed;
+            ReaderSubjectText.Text = $"{Model.SelectedThreadIds.Count} conversations selected";
+            ReaderMetaText.Text = "";
+            ReaderEmptyTitle.Text = $"{Model.SelectedThreadIds.Count} conversations selected";
+            ReaderEmptySub.Text = "E archive · # trash · U read · S star · Esc clear selection";
             return;
         }
-        coreSw.Stop();
 
-        if (seq != _openSeq) return;
+        if (Model.OpenFailure is { } err)
+        {
+            ReaderWebView.Visibility = Visibility.Collapsed;
+            ReaderEmptyState.Visibility = Visibility.Visible;
+            ReaderRetryButton.Visibility = Visibility.Visible;
+            ReaderSubMetaRow.Visibility = Visibility.Collapsed;
+            RemoteImagesBanner.Visibility = Visibility.Collapsed;
+            ReaderSubjectText.Text = "Couldn't open conversation";
+            ReaderMetaText.Text = "";
+            ReaderEmptyTitle.Text = "Couldn't open conversation";
+            ReaderEmptySub.Text = err;
+            return;
+        }
+
+        if (Model.OpenThread is not { } view)
+        {
+            ReaderWebView.Visibility = Visibility.Collapsed;
+            ReaderEmptyState.Visibility = Visibility.Visible;
+            ReaderRetryButton.Visibility = Visibility.Collapsed;
+            ReaderSubMetaRow.Visibility = Visibility.Collapsed;
+            RemoteImagesBanner.Visibility = Visibility.Collapsed;
+            ReaderSubjectText.Text = "Select a conversation (Enter)";
+            ReaderMetaText.Text = "";
+            ReaderEmptyTitle.Text = "Press J / K to move, Enter to open";
+            ReaderEmptySub.Text = "Scripts off · remote images blocked until you allow";
+            return;
+        }
+
+        bool isNewThread = _renderedThreadId != view.ThreadId;
+        _renderedThreadId = view.ThreadId;
 
         ReaderSubjectText.Text = string.IsNullOrEmpty(view.Subject) ? "(no subject)" : view.Subject;
         ReaderEmptyState.Visibility = Visibility.Collapsed;
         ReaderWebView.Visibility = Visibility.Visible;
 
-        double webMs = await _reader.ShowHtmlAsync(view.Html, _theme);
-        if (seq != _openSeq) return;
+        // Sub-header (message count + Unsubscribe)
+        bool showSub = view.MessageCount > 1 || view.MailingList;
+        ReaderSubMetaRow.Visibility = showSub ? Visibility.Visible : Visibility.Collapsed;
+        ReaderMsgCountText.Text = view.MessageCount > 1 ? $"{view.MessageCount} messages" : "";
+        UnsubscribeButton.Visibility = view.MailingList ? Visibility.Visible : Visibility.Collapsed;
 
-        totalSw.Stop();
+        // Remote image banner
+        uint blockedCount = Model.BlockedRemoteImageCount(view);
+        if (blockedCount > 0)
+        {
+            RemoteImagesBanner.Visibility = Visibility.Visible;
+            RemoteImagesText.Text = blockedCount == 1
+                ? "1 remote image blocked"
+                : $"{blockedCount} remote images blocked";
+            if (!string.IsNullOrEmpty(view.ImageSender))
+            {
+                AlwaysLoadImagesButton.Content = $"Always from {view.ImageSender}";
+                AlwaysLoadImagesButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                AlwaysLoadImagesButton.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            RemoteImagesBanner.Visibility = Visibility.Collapsed;
+        }
+
+        var allowed = Model.AllowedRemoteImageMessages(view);
+        double webMs = await _reader.ShowHtmlAsync(
+            view.Html,
+            ThemeStore.Active,
+            ThemeStore.TextSize,
+            allowed,
+            isNewThread ? view.StartMessageId : null);
+
+        if (seq != _renderSeq) return;
+
+        if (_reader.LastLoadSucceeded)
+        {
+            Model.ConversationShown(view.ThreadId, view.Messages.Select(m => m.Id).ToArray());
+        }
+
+        double totalMs = _lastOpenSw?.Elapsed.TotalMilliseconds ?? webMs;
+        _lastOpenSw?.Stop();
         string kind = _firstOpenRecorded ? "subsequent_open" : "first_open";
         _firstOpenRecorded = true;
 
-        ReaderMetaText.Text = $"{view.MessageCount} msg · {view.Html.Length:N0}B · {totalSw.Elapsed.TotalMilliseconds:F1}ms";
-        FooterStats.Text = $"open {totalSw.Elapsed.TotalMilliseconds:F1} ms (core {coreSw.Elapsed.TotalMilliseconds:F1} + web {webMs:F1})";
-        RecordTiming($"{kind}_ms={totalSw.Elapsed.TotalMilliseconds:F2} core_ms={coreSw.Elapsed.TotalMilliseconds:F2} dom_ms={_reader.LastDomContentLoadedMs:F2} web_ms={webMs:F2} thread_id={item.ThreadId} html_len={view.Html.Length}");
+        ReaderMetaText.Text = $"{view.MessageCount} msg · {view.Html.Length:N0}B · {totalMs:F1}ms";
+        FooterStats.Text = $"open {totalMs:F1} ms (core {_lastCoreMs:F1} + web {webMs:F1})";
+        RecordTiming($"{kind}_ms={totalMs:F2} core_ms={_lastCoreMs:F2} dom_ms={_reader.LastDomContentLoadedMs:F2} web_ms={webMs:F2} thread_id={view.ThreadId} html_len={view.Html.Length}");
         RecordMemorySample(kind);
     }
+
+    // MARK: - Keyboard Commands
+
+    private void OnRootPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        KeyRouter.HandlePreviewKeyDown(e);
+    }
+
+    private void OnMailCommand(MailCommand cmd)
+    {
+        switch (cmd)
+        {
+            case MailCommand.Next:
+                SetFocusRow(_focusedIndex + 1, scrollIntoView: true, autoOpen: false);
+                break;
+            case MailCommand.Previous:
+                SetFocusRow(_focusedIndex - 1, scrollIntoView: true, autoOpen: false);
+                break;
+            case MailCommand.ExtendNext:
+                ExtendPick(1);
+                break;
+            case MailCommand.ExtendPrevious:
+                ExtendPick(-1);
+                break;
+            case MailCommand.Open:
+                if (_focusedIndex < 0 && _source.Count > 0) SetFocusRow(0);
+                _ = OpenFocusedThreadAsync();
+                break;
+            case MailCommand.Select:
+                TogglePickCurrentRow();
+                break;
+            case MailCommand.Search:
+                SearchBox.Focus(FocusState.Keyboard);
+                SearchBox.SelectAll();
+                break;
+            case MailCommand.Find:
+                Model.RequestFind();
+                break;
+            case MailCommand.ScrollDown:
+                Model.RequestReaderScroll(1);
+                break;
+            case MailCommand.ScrollUp:
+                Model.RequestReaderScroll(-1);
+                break;
+            case MailCommand.Archive:
+                Model.Act(new ThreadAction.Archive(), "Archived");
+                break;
+            case MailCommand.Trash:
+                Model.Act(new ThreadAction.Trash(), "Moved to Trash");
+                break;
+            case MailCommand.ToggleRead:
+                Model.ToggleRead();
+                break;
+            case MailCommand.Star:
+                Model.ToggleStar();
+                break;
+            case MailCommand.ToggleVip:
+                Model.ToggleVip();
+                break;
+            case MailCommand.Unsubscribe:
+                _ = Model.UnsubscribeAsync();
+                break;
+            case MailCommand.Undo:
+                Model.Undo();
+                break;
+            case MailCommand.SaveAttachments:
+                if (Model.OpenThread?.FilesMessageId is { } fmid)
+                {
+                    _ = Model.SaveAttachmentsAsync(fmid, WindowNative.GetWindowHandle(this));
+                }
+                else
+                {
+                    Model.ShowToast("No attachments in this conversation");
+                }
+                break;
+            case MailCommand.NextSection:
+                if (Model.ShowsSearchScope) Model.ToggleSearchScope();
+                else Model.NextSection(backwards: false);
+                break;
+            case MailCommand.PrevSection:
+                if (Model.ShowsSearchScope) Model.ToggleSearchScope();
+                else Model.NextSection(backwards: true);
+                break;
+            case MailCommand.ZoomIn:
+                Model.ZoomReader(1);
+                break;
+            case MailCommand.ZoomOut:
+                Model.ZoomReader(-1);
+                break;
+            case MailCommand.ZoomReset:
+                Model.ZoomReader(null);
+                break;
+            case MailCommand.ToggleSidebar:
+                Model.ToggleSidebar();
+                break;
+            case MailCommand.ToggleTheme:
+                ThemeStore.ToggleDarkLight();
+                break;
+            case MailCommand.GoInbox:
+                SwitchSource(new ListSource.UnifiedInbox());
+                break;
+            case MailCommand.GoStarred:
+                SwitchSource(new ListSource.Starred());
+                break;
+            case MailCommand.GoSnoozed:
+                SwitchSource(new ListSource.Role("snoozed"));
+                break;
+            case MailCommand.GoSent:
+                SwitchSource(new ListSource.Role("sent"));
+                break;
+            case MailCommand.GoDrafts:
+                SwitchSource(new ListSource.Role("drafts"));
+                break;
+            case MailCommand.GoArchive:
+                SwitchSource(new ListSource.Role("archive"));
+                break;
+            case MailCommand.CommandPalette:
+                Model.RequestPalette("commands");
+                break;
+            case MailCommand.Snooze:
+                Model.RequestPalette("snooze");
+                break;
+            case MailCommand.Move:
+                Model.RequestPalette("move");
+                break;
+            case MailCommand.Label:
+                Model.RequestPalette("label");
+                break;
+            case MailCommand.Help:
+                Model.RequestPalette("help");
+                break;
+            case MailCommand.Escape:
+                HandleEscape();
+                break;
+        }
+    }
+
+    private void TogglePickCurrentRow()
+    {
+        if (_focusedIndex < 0 || _focusedIndex >= _source.Count) return;
+        _source.TogglePickedAt(_focusedIndex);
+        if (_source.PickedThreadIds.Count > 1)
+        {
+            Model.SelectMultiple(_source.PickedThreadIds);
+        }
+        else if (_source.PickedThreadIds.Count == 0 && _source.GetItem(_focusedIndex) is { } cur)
+        {
+            Model.SelectedThreadIds.Clear();
+            Model.SelectedThreadIds.Add(cur.ThreadId);
+            _ = OpenFocusedThreadAsync();
+        }
+    }
+
+    private void ExtendPick(int delta)
+    {
+        if (_focusedIndex < 0 || _source.Count == 0) return;
+        if (_source.GetItem(_focusedIndex) is { } cur && !_source.PickedThreadIds.Contains(cur.ThreadId))
+        {
+            _source.TogglePickedAt(_focusedIndex);
+        }
+        int next = Math.Clamp(_focusedIndex + delta, 0, _source.Count - 1);
+        SetFocusRow(next, scrollIntoView: true, autoOpen: false);
+        if (_source.GetItem(next) is { } nextItem && !_source.PickedThreadIds.Contains(nextItem.ThreadId))
+        {
+            _source.TogglePickedAt(next);
+        }
+        if (_source.PickedThreadIds.Count > 1)
+        {
+            Model.SelectMultiple(_source.PickedThreadIds);
+        }
+    }
+
+    private void HandleEscape()
+    {
+        if (FindBar.Visibility == Visibility.Visible)
+        {
+            CloseFindBar();
+            return;
+        }
+        if (SearchBox.FocusState != FocusState.Unfocused)
+        {
+            ThreadListView.Focus(FocusState.Programmatic);
+            return;
+        }
+        if (_source.PickedThreadIds.Count > 0)
+        {
+            _source.ClearPicked();
+            if (_source.GetItem(_focusedIndex) is { } cur)
+            {
+                Model.SelectedThreadIds.Clear();
+                Model.SelectedThreadIds.Add(cur.ThreadId);
+                _ = OpenFocusedThreadAsync();
+            }
+            return;
+        }
+        ThreadListView.Focus(FocusState.Programmatic);
+    }
+
+    // MARK: - Find in Conversation (Ctrl+F)
+
+    private void OpenFindBar()
+    {
+        if (Model.OpenThread is null) return;
+        FindBar.Visibility = Visibility.Visible;
+        FindBox.Focus(FocusState.Programmatic);
+        FindBox.SelectAll();
+    }
+
+    private void CloseFindBar()
+    {
+        FindBar.Visibility = Visibility.Collapsed;
+        FindStatusText.Visibility = Visibility.Collapsed;
+        _ = _reader.FindAsync("", backwards: false);
+        ThreadListView.Focus(FocusState.Programmatic);
+    }
+
+    private async void RunFind(bool backwards)
+    {
+        var q = FindBox.Text;
+        if (string.IsNullOrEmpty(q))
+        {
+            FindStatusText.Visibility = Visibility.Collapsed;
+            await _reader.FindAsync("", backwards: false);
+            return;
+        }
+        bool found = await _reader.FindAsync(q, backwards);
+        if (FindBox.Text == q)
+        {
+            FindStatusText.Visibility = found ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
+
+    private void OnFindTextChanged(object sender, TextChangedEventArgs e) => RunFind(backwards: false);
+    private void OnFindPrevClick(object sender, RoutedEventArgs e) => RunFind(backwards: true);
+    private void OnFindNextClick(object sender, RoutedEventArgs e) => RunFind(backwards: false);
+    private void OnFindCloseClick(object sender, RoutedEventArgs e) => CloseFindBar();
+
+    private void OnFindKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            RunFind(backwards: KeyRouter.IsKeyDown(VirtualKey.Shift));
+        }
+        else if (e.Key == VirtualKey.Escape)
+        {
+            e.Handled = true;
+            CloseFindBar();
+        }
+    }
+
+    // MARK: - Zoom, Toast, Link Confirmation, Context Menus
+
+    private void OnZoomChanged(double zoom)
+    {
+        _ = _reader.SetZoomAsync(zoom);
+        if (Math.Abs(zoom - 1.0) < 0.01)
+        {
+            ReaderZoomBadge.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ReaderZoomBadge.Text = $"{Math.Round(zoom * 100):0}%";
+            ReaderZoomBadge.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void RefreshToast()
+    {
+        if (Model.CurrentToast is { } toast)
+        {
+            ToastText.Text = toast.RenderText();
+            ToastUndoButton.Visibility = toast.Undo is not null ? Visibility.Visible : Visibility.Collapsed;
+            ToastBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ToastBanner.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task ConfirmAndOpenExternalLinkAsync(string uri)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "Open this link?",
+            Content = new TextBlock
+            {
+                Text = uri,
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                FontSize = 12.5,
+            },
+            PrimaryButtonText = "Open",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = ThemeStore.Active.IsDark ? ElementTheme.Dark : ElementTheme.Light,
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Model.ShowToast($"Couldn't open link: {ex.Message}");
+            }
+        }
+    }
+
+    private async Task ConfirmAndEmptyTrashAsync(ListSource list)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "Empty Trash?",
+            Content = "Everything in Trash will be deleted for good, here and on the server. You can't undo this.",
+            PrimaryButtonText = "Empty Trash",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = ThemeStore.Active.IsDark ? ElementTheme.Dark : ElementTheme.Light,
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            Model.EmptyTrash(list);
+        }
+    }
+
+    private void OnThreadListRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not ThreadItem item) return;
+        int idx = _source.IndexOf(item);
+        bool inSelection = _source.PickedThreadIds.Contains(item.ThreadId) || idx == _focusedIndex;
+        long? targetId = inSelection && Model.IsMultiSelection ? null : item.ThreadId;
+
+        var flyout = new MenuFlyout();
+        AddFlyoutItem(flyout, "Archive (E)", () => Model.Act(new ThreadAction.Archive(), "Archived", targetId));
+        AddFlyoutItem(flyout, "Move to Trash (#)", () => Model.Act(new ThreadAction.Trash(), "Moved to Trash", targetId));
+        AddFlyoutItem(flyout, item.IsUnread ? "Mark as Read (U)" : "Mark as Unread (U)", () =>
+            Model.Act(
+                item.IsUnread ? new ThreadAction.MarkRead() : new ThreadAction.MarkUnread(),
+                item.IsUnread ? "Marked read" : "Marked unread",
+                targetId));
+        AddFlyoutItem(flyout, item.Row.Flagged ? "Unstar (S)" : "Star (S)", () =>
+            Model.Act(
+                item.Row.Flagged ? new ThreadAction.Unflag() : new ThreadAction.Flag(),
+                item.Row.Flagged ? "Unstarred" : "Starred",
+                targetId));
+        flyout.ShowAt(ThreadListView, e.GetPosition(ThreadListView));
+    }
+
+    private static void AddFlyoutItem(MenuFlyout flyout, string text, Action action)
+    {
+        var mi = new MenuFlyoutItem { Text = text };
+        mi.Click += (_, _) => action();
+        flyout.Items.Add(mi);
+    }
+
+    // MARK: - UI Event Handlers
+
+    private void OnSearchKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            Model.SetSearch(SearchBox.Text.Trim());
+            ThreadListView.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void OnSearchTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(SearchBox.Text) && !string.IsNullOrEmpty(Model.SearchText))
+        {
+            Model.SetSearch("");
+        }
+    }
+
+    private void OnSortOptionClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: string tag })
+        {
+            var parts = tag.Split(':');
+            if (parts.Length == 2)
+            {
+                var key = parts[0] switch
+                {
+                    "sender" => SortKey.Sender,
+                    "subject" => SortKey.Subject,
+                    _ => SortKey.Date,
+                };
+                bool reversed = parts[1] == "asc";
+                Model.SetSort(new ListSort(key, reversed));
+            }
+        }
+    }
+
+    private void OnThreadItemClick(object sender, ItemClickEventArgs e)
+    {
+        int idx = _source.IndexOf(e.ClickedItem);
+        if (idx >= 0)
+        {
+            _source.ClearPicked();
+            SetFocusRow(idx, scrollIntoView: false, autoOpen: true);
+            ThreadListView.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void OnThreadListGotFocus(object sender, RoutedEventArgs e) => _source.SetListHasKeyboard(true);
+    private void OnThreadListLostFocus(object sender, RoutedEventArgs e) => _source.SetListHasKeyboard(false);
+
+    private void OnToggleThemeClick(object sender, RoutedEventArgs e) => ThemeStore.ToggleDarkLight();
+    private void OnSyncNowClick(object sender, RoutedEventArgs e) => Model.Core.SyncNow();
+    private void OnToastUndoClick(object sender, RoutedEventArgs e) => Model.Undo();
+    private void OnUnsubscribeClick(object sender, RoutedEventArgs e) => _ = Model.UnsubscribeAsync();
+    private void OnLoadImagesClick(object sender, RoutedEventArgs e) => Model.LoadImagesForOpenThread();
+    private void OnAlwaysLoadImagesClick(object sender, RoutedEventArgs e)
+    {
+        if (Model.OpenThread is { ImageSender: { Length: > 0 } senderAddr })
+        {
+            Model.TrustImageSender(senderAddr, trusted: true);
+        }
+    }
+
+    private void OnReaderRetryClick(object sender, RoutedEventArgs e)
+    {
+        if (Model.SelectedThreadId is { } tid)
+        {
+            _ = Model.OpenThreadAsync(tid);
+        }
+    }
+
+    // MARK: - Scroll Benchmark & Telemetry
 
     private async Task RunScrollTestAsync()
     {
@@ -290,7 +1446,6 @@ public sealed partial class MainWindow : Window
         }
 
         int totalRows = _source.Count;
-        // Sample 200 screen-sized jumps evenly across the entire 65k-thread list (row 0 -> end).
         const int steps = 200;
         int stride = Math.Max(1, totalRows / steps);
         var times = new List<double>(steps);
@@ -334,107 +1489,6 @@ public sealed partial class MainWindow : Window
         return null;
     }
 
-    private void OnRootPreviewKeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        // While typing in search, only Escape leaves the search box.
-        if (SearchBox.FocusState != FocusState.Unfocused)
-        {
-            if (e.Key == VirtualKey.Escape)
-            {
-                e.Handled = true;
-                ThreadListView.Focus(FocusState.Programmatic);
-            }
-            return;
-        }
-
-        switch (e.Key)
-        {
-            case VirtualKey.J:
-            case VirtualKey.Down:
-                e.Handled = true;
-                SetFocusRow(_focusedIndex + 1);
-                break;
-            case VirtualKey.K:
-            case VirtualKey.Up:
-                e.Handled = true;
-                SetFocusRow(_focusedIndex - 1);
-                break;
-            case VirtualKey.Enter:
-                e.Handled = true;
-                _ = OpenFocusedThreadAsync();
-                break;
-            case (VirtualKey)191: // '/'
-                e.Handled = true;
-                SearchBox.Focus(FocusState.Keyboard);
-                SearchBox.SelectAll();
-                break;
-            case VirtualKey.T:
-                e.Handled = true;
-                ToggleTheme();
-                break;
-            case VirtualKey.Escape:
-                e.Handled = true;
-                ThreadListView.Focus(FocusState.Programmatic);
-                break;
-        }
-    }
-
-    private void OnSearchKeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key == VirtualKey.Enter)
-        {
-            e.Handled = true;
-            ApplyQuery(SearchBox.Text.Trim());
-            ThreadListView.Focus(FocusState.Programmatic);
-        }
-    }
-
-    private void OnNavClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string q })
-        {
-            SearchBox.Text = q;
-            ApplyQuery(q);
-            ThreadListView.Focus(FocusState.Programmatic);
-        }
-    }
-
-    private void ApplyQuery(string query)
-    {
-        try
-        {
-            var sw = Stopwatch.StartNew();
-            _source.Reload(query);
-            sw.Stop();
-            if (_source.Count > 0) SetFocusRow(0);
-            ApplyTheme();
-            UpdateCountBadge();
-            FooterStats.Text = $"query {sw.Elapsed.TotalMilliseconds:F1} ms · {_source.Count:N0} threads";
-        }
-        catch (Exception ex)
-        {
-            FooterStats.Text = ex.Message;
-        }
-    }
-
-    private void OnThreadItemClick(object sender, ItemClickEventArgs e)
-    {
-        int idx = _source.IndexOf(e.ClickedItem);
-        if (idx >= 0)
-        {
-            SetFocusRow(idx, scrollIntoView: false);
-            _ = OpenFocusedThreadAsync();
-        }
-    }
-
-    private void OnToggleThemeClick(object sender, RoutedEventArgs e) => ToggleTheme();
-
-    private void ToggleTheme()
-    {
-        _theme = _theme.IsDark ? GraphiteTheme.Light : GraphiteTheme.Dark;
-        ApplyTheme();
-    }
-
     private void RecordMemorySample(string label)
     {
         try
@@ -458,18 +1512,14 @@ public sealed partial class MainWindow : Window
     {
         var path = LaunchOptions.Current.TimingLogPath;
         if (string.IsNullOrEmpty(path)) return;
-        try
-        {
-            File.WriteAllLines(path, _timings);
-        }
-        catch { }
+        try { File.WriteAllLines(path, _timings); } catch { }
     }
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         RecordMemorySample("close");
         FlushTimings();
-        _core.Dispose();
+        Model.Dispose();
         _reader.CleanupUserData();
     }
 }
