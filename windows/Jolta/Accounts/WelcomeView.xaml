@@ -1,0 +1,203 @@
+<UserControl
+    x:Class="Jolta.Accounts.WelcomeView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Grid x:Name="BackdropGrid">
+        <Border x:Name="CardBorder"
+                Width="440"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                CornerRadius="12"
+                BorderThickness="1"
+                Padding="32,30,32,26">
+            <StackPanel Spacing="14">
+
+                <!-- Brand mark + heading -->
+                <StackPanel Spacing="10" HorizontalAlignment="Center">
+                    <Border x:Name="LogoBadge"
+                            Width="44"
+                            Height="44"
+                            CornerRadius="10"
+                            BorderThickness="1"
+                            HorizontalAlignment="Center">
+                        <Path Data="M7,0 L1,8.5 L5.5,8.5 L3.8,15 L11.5,5.5 L6.8,5.5 Z"
+                              Fill="#FFC020"
+                              Width="18"
+                              Height="22"
+                              Stretch="Uniform"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center" />
+                    </Border>
+
+                    <TextBlock x:Name="HeadingText"
+                               Text="Welcome to Jolta"
+                               FontSize="22"
+                               FontWeight="SemiBold"
+                               CharacterSpacing="-20"
+                               HorizontalAlignment="Center" />
+
+                    <TextBlock x:Name="SubtitleText"
+                               Text="Add a mail account, and Jolta downloads your mail straight from your provider to this PC."
+                               FontSize="13"
+                               LineHeight="20"
+                               TextWrapping="WrapWholeWords"
+                               TextAlignment="Center"
+                               MaxWidth="352"
+                               HorizontalAlignment="Center" />
+                </StackPanel>
+
+                <!-- Account provider buttons -->
+                <StackPanel Spacing="8" Margin="0,6,0,0">
+                    <Button x:Name="GoogleButton"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch"
+                            Height="38"
+                            Padding="14,0"
+                            CornerRadius="7"
+                            BorderThickness="1"
+                            Click="OnGoogleClick">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="GoogleGlyph"
+                                       Text="&#xE774;"
+                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                       FontSize="13"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,10,0" />
+                            <TextBlock x:Name="GoogleLabel"
+                                       Grid.Column="1"
+                                       Text="Sign in with Google"
+                                       FontSize="13"
+                                       FontWeight="Medium"
+                                       VerticalAlignment="Center" />
+                            <TextBlock x:Name="GoogleHint"
+                                       Grid.Column="2"
+                                       Text="Browser"
+                                       FontSize="11"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
+
+                    <Button x:Name="MicrosoftButton"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch"
+                            Height="38"
+                            Padding="14,0"
+                            CornerRadius="7"
+                            BorderThickness="1"
+                            Click="OnMicrosoftClick">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="MicrosoftGlyph"
+                                       Text="&#xE774;"
+                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                       FontSize="13"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,10,0" />
+                            <TextBlock x:Name="MicrosoftLabel"
+                                       Grid.Column="1"
+                                       Text="Sign in with Microsoft 365"
+                                       FontSize="13"
+                                       FontWeight="Medium"
+                                       VerticalAlignment="Center" />
+                            <TextBlock x:Name="MicrosoftHint"
+                                       Grid.Column="2"
+                                       Text="Browser"
+                                       FontSize="11"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
+
+                    <Button x:Name="ImapButton"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch"
+                            Height="38"
+                            Padding="14,0"
+                            CornerRadius="7"
+                            BorderThickness="1"
+                            Click="OnImapClick">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ImapGlyph"
+                                       Text="&#xE715;"
+                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                       FontSize="13"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,10,0" />
+                            <TextBlock x:Name="ImapLabel"
+                                       Grid.Column="1"
+                                       Text="Add iCloud, Fastmail, or IMAP…"
+                                       FontSize="13"
+                                       FontWeight="Medium"
+                                       VerticalAlignment="Center" />
+                            <TextBlock x:Name="ImapHint"
+                                       Grid.Column="2"
+                                       Text="Password"
+                                       FontSize="11"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                    </Button>
+                </StackPanel>
+
+                <!-- Waiting / error status -->
+                <Grid x:Name="StatusArea" MinHeight="28" Margin="0,2,0,0">
+                    <StackPanel x:Name="WaitingPanel"
+                                Orientation="Horizontal"
+                                Spacing="10"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Visibility="Collapsed">
+                        <ProgressRing x:Name="WaitingRing"
+                                      Width="16"
+                                      Height="16"
+                                      IsActive="False" />
+                        <TextBlock x:Name="WaitingText"
+                                   Text="Waiting for browser sign-in…"
+                                   FontSize="12.5"
+                                   VerticalAlignment="Center" />
+                        <Button x:Name="CancelButton"
+                                Content="Cancel"
+                                FontSize="11.5"
+                                Height="26"
+                                Padding="10,0"
+                                CornerRadius="5"
+                                BorderThickness="1"
+                                Click="OnCancelClick" />
+                    </StackPanel>
+
+                    <TextBlock x:Name="ErrorText"
+                               FontSize="12"
+                               TextWrapping="WrapWholeWords"
+                               TextAlignment="Center"
+                               IsTextSelectionEnabled="True"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Visibility="Collapsed" />
+                </Grid>
+
+                <!-- Local-first note -->
+                <Border x:Name="FooterSeparator" BorderThickness="0,1,0,0" Padding="0,12,0,0">
+                    <TextBlock x:Name="FooterText"
+                               Text="Direct to your mail provider · credentials stay in Windows Credential Manager"
+                               FontSize="11"
+                               TextAlignment="Center"
+                               TextWrapping="WrapWholeWords"
+                               HorizontalAlignment="Center" />
+                </Border>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

@@ -1,0 +1,121 @@
+<ContentDialog
+    x:Class="Jolta.Accounts.AddImapDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Add iCloud, Fastmail, or IMAP"
+    PrimaryButtonText="Add Account"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    IsPrimaryButtonEnabled="False"
+    PrimaryButtonClick="OnPrimaryButtonClick"
+    Opened="OnDialogOpened"
+    Closing="OnDialogClosing">
+
+    <StackPanel Width="380" Spacing="12" Padding="0,4,0,0">
+
+        <!-- Provider quick-hint -->
+        <Border x:Name="HintBanner"
+                CornerRadius="6"
+                BorderThickness="1"
+                Padding="10,8">
+            <TextBlock x:Name="HintText"
+                       Text="Works with iCloud, Fastmail, and custom IMAP. iCloud and Fastmail require an app-specific password; empty host fields auto-detect from your email address."
+                       FontSize="11.5"
+                       LineHeight="17"
+                       TextWrapping="WrapWholeWords" />
+        </Border>
+
+        <!-- Email address -->
+        <StackPanel Spacing="4">
+            <TextBlock x:Name="AddressLabel"
+                       Text="Email address"
+                       FontSize="12"
+                       FontWeight="Medium" />
+            <TextBox x:Name="AddressBox"
+                     PlaceholderText="you@icloud.com"
+                     FontSize="13"
+                     CornerRadius="5"
+                     BorderThickness="1"
+                     InputScope="EmailSmtpAddress"
+                     TextChanged="OnInputChanged" />
+        </StackPanel>
+
+        <!-- Password -->
+        <StackPanel Spacing="4">
+            <TextBlock x:Name="PasswordLabel"
+                       Text="Password"
+                       FontSize="12"
+                       FontWeight="Medium" />
+            <PasswordBox x:Name="PasswordBox"
+                         PlaceholderText="App-specific password"
+                         FontSize="13"
+                         CornerRadius="5"
+                         BorderThickness="1"
+                         PasswordChanged="OnPasswordChanged" />
+        </StackPanel>
+
+        <!-- Collapsible / optional IMAP & SMTP servers -->
+        <StackPanel Spacing="8">
+            <Button x:Name="ServersToggleButton"
+                    HorizontalAlignment="Left"
+                    Padding="0,2"
+                    BorderThickness="0"
+                    Click="OnServersToggleClick">
+                <TextBlock x:Name="ServersToggleText"
+                           Text="▸ Server settings (optional)"
+                           FontSize="12"
+                           FontWeight="Medium" />
+            </Button>
+
+            <StackPanel x:Name="ServersPanel" Spacing="10" Visibility="Collapsed">
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="ImapHostLabel"
+                               Text="IMAP server"
+                               FontSize="12"
+                               FontWeight="Medium" />
+                    <TextBox x:Name="ImapHostBox"
+                             PlaceholderText="imap.example.com"
+                             FontSize="13"
+                             CornerRadius="5"
+                             BorderThickness="1"
+                             TextChanged="OnInputChanged" />
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="SmtpHostLabel"
+                               Text="SMTP server"
+                               FontSize="12"
+                               FontWeight="Medium" />
+                    <TextBox x:Name="SmtpHostBox"
+                             PlaceholderText="Same as IMAP with smtp (optional)"
+                             FontSize="13"
+                             CornerRadius="5"
+                             BorderThickness="1"
+                             TextChanged="OnInputChanged" />
+                </StackPanel>
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Verification progress -->
+        <StackPanel x:Name="WorkingPanel"
+                    Orientation="Horizontal"
+                    Spacing="8"
+                    Visibility="Collapsed">
+            <ProgressRing x:Name="WorkingRing"
+                          Width="16"
+                          Height="16"
+                          IsActive="False" />
+            <TextBlock x:Name="WorkingText"
+                       Text="Checking servers and signing in…"
+                       FontSize="12"
+                       VerticalAlignment="Center" />
+        </StackPanel>
+
+        <!-- Inline verification error -->
+        <TextBlock x:Name="ErrorText"
+                   FontSize="12"
+                   TextWrapping="WrapWholeWords"
+                   IsTextSelectionEnabled="True"
+                   Visibility="Collapsed" />
+    </StackPanel>
+</ContentDialog>
