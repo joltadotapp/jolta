@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Jolta Windows 11 MSIX Package Manifest Template (W6 Packaging Prep)
+  ===================================================================
+  This template is NOT consumed during unpackaged development builds
+  (Jolta.csproj currently sets <WindowsPackageType>None</WindowsPackageType>).
+
+  W6 packaging steps:
+    1. Render this template to windows/Jolta/Package.appxmanifest, substituting:
+         {{VERSION}}                4-part MSIX version, e.g. 0.1.0.0
+         {{ARCH}}                   Target architecture: arm64 or x64
+         {{PUBLISHER}}              Certificate subject DN matching your code-signing
+                                    cert (e.g. CN=Jolta Dev for local sideloading)
+         {{TOAST_ACTIVATOR_CLSID}}  Stable lowercase GUID for AppNotification COM activation
+                                    (e.g. 4b9e6c8a-2f10-4f7c-9e2a-6d7a0c1b4e11)
+    2. In Jolta.csproj (or a packaging profile), switch:
+         <WindowsPackageType>MSIX</WindowsPackageType>
+         <EnableMsixTooling>true</EnableMsixTooling>
+       and include visual assets under windows/Jolta/Assets/ (StoreLogo.png,
+       Square44x44Logo.png, Square150x150Logo.png, Wide310x150Logo.png, SplashScreen.png).
+    3. Bundle the Rust helper binaries into the MSIX payload:
+         - bin/jolta.exe      (crates/cli — kept in bin/ so it does not collide with
+                               Jolta.exe on case-insensitive NTFS, exposed via AppExecutionAlias)
+         - bin/jolta-mcp.exe  (crates/mcp-bridge — exposed via AppExecutionAlias for MCP hosts)
+    4. Sign the resulting .msix with signtool.exe using the certificate whose Subject
+       matches {{PUBLISHER}}, then sideload with Add-AppxPackage.
+
+  Once packaged with this manifest:
+    - WindowsNotifier.IsPackaged returns true.
+    - Windows.UI.Notifications.BadgeUpdateManager renders native taskbar count badges.
+    - AppNotificationManager uses the declared COM activator below so clicking a toast
+      cold-launches Jolta.exe via the Windows App SDK AppNotification activation argument.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:mp="http://schemas.microsoft.com/appx/manifest/phone/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 com desktop rescap mp">
+
+  <Identity
+    Name="app.jolta.windows"
+    Publisher="{{PUBLISHER}}"
+    Version="{{VERSION}}"
+    ProcessorArchitecture="{{ARCH}}" />
+
+  <mp:PhoneIdentity
+    PhoneProductId="8a2f4d1c-9b7e-4c6a-b5e2-1f3a8c7d9e01"
+    PhonePublisherId="00000000-0000-0000-0000-000000000000" />
+
+  <Properties>
+    <DisplayName>Jolta</DisplayName>
+    <PublisherDisplayName>Jolta</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily
+      Name="Windows.Desktop"
+      MinVersion="10.0.19041.0"
+      MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <!-- Primary WinUI 3 desktop application -->
+    <Application
+      Id="App"
+      Executable="Jolta.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Jolta"
+        Description="Jolta — fast, keyboard-first, local-first email"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+      </uap:VisualElements>
+
+      <Extensions>
+        <!--
+          Windows App SDK AppNotification COM activator:
+          Allows Windows Notification Center to activate Jolta.exe when the user clicks a
+          toast or one of its inline buttons (Archive, Mark Read, Reply), even if Jolta
+          is not currently running.
+        -->
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer
+              Executable="Jolta.exe"
+              Arguments="----AppNotificationActivated:"
+              DisplayName="Jolta">
+              <com:Class
+                Id="{{TOAST_ACTIVATOR_CLSID}}"
+                DisplayName="Jolta Toast Notification Activator" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+
+        <desktop:Extension Category="windows.toastNotificationActivation">
+          <desktop:ToastNotificationActivation
+            ToastActivatorCLSID="{{TOAST_ACTIVATOR_CLSID}}" />
+        </desktop:Extension>
+
+        <!--
+          Optional W6 protocol handler: uncomment to register Jolta as a Windows mailto: client.
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="mailto">
+            <uap:DisplayName>Jolta Mail</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+        -->
+      </Extensions>
+    </Application>
+
+    <!--
+      Bundled Rust CLI binary (crates/cli):
+      Placed in bin\jolta.exe inside the package payload to avoid colliding with Jolta.exe
+      on case-insensitive NTFS, and exposed on PATH via AppExecutionAlias.
+    -->
+    <Application
+      Id="JoltaCli"
+      Executable="bin\jolta.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Jolta CLI"
+        Description="Jolta command-line mail client"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png"
+        AppListEntry="none" />
+      <Extensions>
+        <uap5:Extension
+          Category="windows.appExecutionAlias"
+          Executable="bin\jolta.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="jolta.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+
+    <!--
+      Bundled Rust MCP stdio bridge (crates/mcp-bridge):
+      Placed in bin\jolta-mcp.exe inside the package payload and exposed via AppExecutionAlias
+      so local MCP hosts can launch `jolta-mcp.exe` without hardcoding a versioned package path.
+    -->
+    <Application
+      Id="JoltaMcp"
+      Executable="bin\jolta-mcp.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Jolta MCP Bridge"
+        Description="Jolta local Model Context Protocol bridge"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png"
+        AppListEntry="none" />
+      <Extensions>
+        <uap5:Extension
+          Category="windows.appExecutionAlias"
+          Executable="bin\jolta-mcp.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="jolta-mcp.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <!-- Required for Win32/WinUI 3 desktop apps, Rust FFI, Credential Manager, and named pipes -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
