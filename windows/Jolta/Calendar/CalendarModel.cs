@@ -203,6 +203,7 @@ public sealed class CalendarModel : IDisposable
         {
             CalendarViewMode.Day => AnchorDate.AddDays(direction),
             CalendarViewMode.WorkWeek or CalendarViewMode.Week => AnchorDate.AddDays(direction * 7),
+            CalendarViewMode.Month => AnchorDate.AddMonths(direction),
             CalendarViewMode.Agenda => AnchorDate.AddDays(direction * CalendarLayoutHelper.AgendaDays),
             _ => AnchorDate.AddDays(direction * 7),
         };
@@ -214,6 +215,15 @@ public sealed class CalendarModel : IDisposable
     public void GoToDate(DateTime date)
     {
         AnchorDate = date.Date;
+        SelectedId = null;
+        CloseDetail();
+        ReloadOccurrences();
+    }
+
+    public void OpenDay(DateTime date)
+    {
+        AnchorDate = date.Date;
+        ViewMode = CalendarViewMode.Day;
         SelectedId = null;
         CloseDetail();
         ReloadOccurrences();
@@ -469,8 +479,60 @@ public sealed class CalendarModel : IDisposable
         return Core.NewDraft(null, new OccurrenceTime.Timed(startUnix, endUnix));
     }
 
+    public EventDraft NewDraftRange(DateTime startLocal, DateTime endLocal)
+    {
+        long startUnix = new DateTimeOffset(startLocal).ToUnixTimeSeconds();
+        long endUnix = new DateTimeOffset(endLocal).ToUnixTimeSeconds();
+        if (endUnix <= startUnix) endUnix = startUnix + 15 * 60L;
+        return Core.NewDraft(null, new OccurrenceTime.Timed(startUnix, endUnix));
+    }
+
     public EventDraft DraftForEvent(EventOccurrence occ) =>
         Core.DraftForEvent(occ.EventId, occ.Record.Time);
+
+    public EventDraft CopyDraft(EventOccurrence occ) =>
+        Core.CopyDraft(occ.EventId, occ.Record.Time);
+
+    public bool IsCalendarWritable(long calendarId) =>
+        FindCalendar(calendarId)?.Writable == true;
+
+    public bool CanMoveOccurrence(EventOccurrence occ, out string? reason)
+    {
+        reason = null;
+        try
+        {
+            var draft = Core.DraftForEvent(occ.EventId, occ.Record.Time);
+            if (draft.Locks.Contains(DraftField.Time))
+            {
+                reason = draft.Notice ?? $"{occ.Title} can't be moved.";
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            reason = ex.Message;
+            return false;
+        }
+    }
+
+    public VideoChoice[] GetVideoChoices(long calendarId)
+    {
+        try { return Core.VideoChoices(calendarId); }
+        catch { return []; }
+    }
+
+    public string? GetZoomLink()
+    {
+        try { return Core.ZoomLink(); }
+        catch { return null; }
+    }
+
+    public CapabilitiesInfo? GetCapabilities(long calendarId)
+    {
+        try { return Core.Capabilities(calendarId); }
+        catch { return null; }
+    }
 
     public DraftProblem[] CheckDraft(EventDraft draft) =>
         Core.CheckDraft(draft);

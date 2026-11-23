@@ -12,6 +12,7 @@ public enum CalendarViewMode
     Day,
     WorkWeek,
     Week,
+    Month,
     Agenda,
 }
 
@@ -179,6 +180,8 @@ public static partial class CalendarLayoutHelper
         var todayKey = DayKey(today.Date);
         DateTime first;
         int count;
+        DateTime? monthStart = null;
+        DateTime? monthEnd = null;
 
         switch (mode)
         {
@@ -197,6 +200,16 @@ public static partial class CalendarLayoutHelper
                 count = 7;
                 break;
 
+            case CalendarViewMode.Month:
+                var mStart = new DateTime(anchorDate.Year, anchorDate.Month, 1);
+                var mEnd = mStart.AddMonths(1);
+                monthStart = mStart;
+                monthEnd = mEnd;
+                first = StartOfCultureWeek(mStart);
+                var lastWeekEnd = StartOfCultureWeek(mEnd.AddDays(-1)).AddDays(7);
+                count = Math.Max(28, (lastWeekEnd - first).Days);
+                break;
+
             case CalendarViewMode.Agenda:
             default:
                 first = anchorDate;
@@ -210,7 +223,8 @@ public static partial class CalendarLayoutHelper
             var start = first.AddDays(i);
             var end = start.AddDays(1);
             var key = DayKey(start);
-            result.Add(new CalendarDay(start, end, key, key == todayKey));
+            bool isOutside = monthStart.HasValue && monthEnd.HasValue && (start < monthStart.Value || start >= monthEnd.Value);
+            result.Add(new CalendarDay(start, end, key, key == todayKey, isOutside));
         }
         return result;
     }
@@ -392,6 +406,22 @@ public static partial class CalendarLayoutHelper
         if (!occ.Start.HasValue || !occ.End.HasValue || occ.IsAllDay) return "all day";
         return $"{FormatClock(occ.Start.Value)} to {FormatClock(occ.End.Value)}";
     }
+
+    public static string FormatTimeRange(DateTime start, DateTime end) =>
+        $"{FormatClock(start)} to {FormatClock(end)}";
+
+    public static string FormatShortLink(string link)
+    {
+        if (string.IsNullOrWhiteSpace(link)) return "";
+        string bare = link.Trim();
+        if (bare.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) bare = bare[8..];
+        else if (bare.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) bare = bare[7..];
+        int q = bare.IndexOf('?');
+        return q >= 0 ? bare[..q] : bare;
+    }
+
+    public static int SnapToQuarterHour(double minutes) =>
+        (int)Math.Round(minutes / 15.0, MidpointRounding.AwayFromZero) * 15;
 
     public static string FormatSubtitle(EventOccurrence occ)
     {

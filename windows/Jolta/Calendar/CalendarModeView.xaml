@@ -1,7 +1,8 @@
 <UserControl
     x:Class="Jolta.Calendar.CalendarModeView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Jolta.Calendar">
 
     <Grid x:Name="RootGrid">
         <Grid.ColumnDefinitions>
@@ -19,8 +20,13 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <Grid Grid.Row="0" Padding="12,10,12,10">
+            <Grid Grid.Row="0" Padding="12,10,12,10" ColumnSpacing="4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <Button x:Name="NewEventButton"
+                        Grid.Column="0"
                         HorizontalAlignment="Stretch"
                         Height="30"
                         CornerRadius="6"
@@ -34,6 +40,27 @@
                                        FontFamily="Cascadia Mono, Consolas" FontWeight="Medium" />
                         </Border>
                     </StackPanel>
+                </Button>
+                <Button x:Name="MoreActionsButton"
+                        Grid.Column="1"
+                        Content="▾"
+                        FontSize="12"
+                        Width="28"
+                        Height="30"
+                        Padding="0"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        IsTabStop="False"
+                        ToolTipService.ToolTip="More calendar actions">
+                    <Button.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem Text="Quick Create (Q)" Click="OnQuickCreateMenuClick" />
+                            <MenuFlyoutItem Text="Go to Date (G)" Click="OnGoToDateMenuClick" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem Text="Focus Time" Click="OnFocusTimeMenuClick" />
+                            <MenuFlyoutItem Text="Out of Office" Click="OnOutOfOfficeMenuClick" />
+                        </MenuFlyout>
+                    </Button.Flyout>
                 </Button>
             </Grid>
 
@@ -141,7 +168,7 @@
                             Click="OnHeaderJoinNextClick" />
                 </StackPanel>
 
-                <!-- View Mode Switcher: Day / Work Week / Week / Agenda -->
+                <!-- View Mode Switcher: Day / Work Week / Week / Month / Agenda -->
                 <Border x:Name="ViewSwitcherTrack"
                         Grid.Column="3"
                         CornerRadius="6"
@@ -170,6 +197,14 @@
                             <StackPanel Orientation="Horizontal" Spacing="5">
                                 <TextBlock Text="Week" FontSize="11.5" VerticalAlignment="Center" />
                                 <TextBlock x:Name="ViewWeekKey" Text="W" FontSize="9.5"
+                                           FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="ViewMonthButton" Height="24" Padding="9,0" CornerRadius="4"
+                                BorderThickness="1" IsTabStop="False" Click="OnViewMonthClick">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <TextBlock Text="Month" FontSize="11.5" VerticalAlignment="Center" />
+                                <TextBlock x:Name="ViewMonthKey" Text="M" FontSize="9.5"
                                            FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
@@ -254,14 +289,29 @@
                         <!-- Left Hour Labels -->
                         <Canvas x:Name="HourLabelsCanvas" Grid.Column="0" Height="1152" />
 
-                        <!-- Day Columns Canvas (gridlines, events, now line) -->
+                        <!-- Day Columns Canvas (gridlines, events, now line, drag preview) -->
                         <Canvas x:Name="TimeGridCanvas"
                                 Grid.Column="1"
                                 Height="1152"
                                 SizeChanged="OnTimeGridCanvasSizeChanged"
-                                PointerPressed="OnTimeGridPointerPressed" />
+                                PointerPressed="OnTimeGridPointerPressed"
+                                PointerMoved="OnTimeGridPointerMoved"
+                                PointerReleased="OnTimeGridPointerReleased"
+                                PointerCaptureLost="OnTimeGridPointerCaptureLost" />
                     </Grid>
                 </ScrollViewer>
+            </Grid>
+
+            <!-- Month Grid Container (5–6 week Graphite calendar grid) -->
+            <Grid x:Name="MonthViewContainer" Grid.Row="2" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="32" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Border x:Name="MonthWeekdayHeaderStrip" Grid.Row="0" BorderThickness="0,0,0,1">
+                    <Grid x:Name="MonthWeekdayHeadersGrid" />
+                </Border>
+                <Grid x:Name="MonthCellsGrid" Grid.Row="1" />
             </Grid>
 
             <!-- Agenda Container -->
@@ -281,7 +331,7 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="FooterHintsText"
                            Grid.Column="0"
-                           Text="J/K period  ·  T today  ·  C new  ·  E edit  ·  Y/M/N rsvp  ·  Del delete  ·  1–9 calendars  ·  D/X/W/A views  ·  Esc close"
+                           Text="J/K period  ·  T today  ·  C new  ·  Q quick  ·  G go to  ·  E edit  ·  Ctrl+D dup  ·  Alt/Shift+↑↓ nudge/resize  ·  Y/⇧M/N rsvp  ·  D/X/W/M/A views"
                            FontSize="10.5"
                            FontFamily="Cascadia Mono, Consolas"
                            TextTrimming="CharacterEllipsis"
@@ -342,7 +392,11 @@
                     <!-- Calendar Selector -->
                     <StackPanel Spacing="4">
                         <TextBlock x:Name="EditorCalendarLabel" Text="CALENDAR" FontSize="10.5" FontWeight="SemiBold" />
-                        <ComboBox x:Name="EditorCalendarCombo" HorizontalAlignment="Stretch" FontSize="12.5" CornerRadius="5" />
+                        <ComboBox x:Name="EditorCalendarCombo"
+                                  HorizontalAlignment="Stretch"
+                                  FontSize="12.5"
+                                  CornerRadius="5"
+                                  SelectionChanged="OnEditorCalendarChanged" />
                     </StackPanel>
 
                     <!-- All-Day Toggle -->
@@ -377,17 +431,124 @@
                         </Grid>
                     </StackPanel>
 
+                    <!-- Repeat / Recurrence Picker -->
+                    <StackPanel Spacing="4">
+                        <TextBlock x:Name="EditorRepeatLabel" Text="REPEAT" FontSize="10.5" FontWeight="SemiBold" />
+                        <Button x:Name="EditorRepeatButton"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
+                                Height="30"
+                                Padding="10,0"
+                                CornerRadius="5"
+                                BorderThickness="1"
+                                IsTabStop="False"
+                                ToolTipService.ToolTip="Configure recurrence (Ctrl+R)"
+                                Click="OnEditorRepeatToggleClick">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="EditorRepeatValueText"
+                                           Grid.Column="0"
+                                           Text="Does not repeat"
+                                           FontSize="12.5"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+                                <TextBlock x:Name="EditorRepeatChevronText"
+                                           Grid.Column="1"
+                                           Text="›"
+                                           FontSize="13"
+                                           Margin="6,0,0,0"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                        </Button>
+                        <local:RepeatPickerControl x:Name="EditorRepeatPicker"
+                                                   Visibility="Collapsed"
+                                                   Margin="0,2,0,0" />
+                    </StackPanel>
+
                     <!-- Location -->
                     <StackPanel Spacing="4">
                         <TextBlock x:Name="EditorLocationLabel" Text="LOCATION" FontSize="10.5" FontWeight="SemiBold" />
                         <TextBox x:Name="EditorLocationBox" PlaceholderText="Room, address, or link" FontSize="12.5" CornerRadius="5" BorderThickness="1" />
                     </StackPanel>
 
-                    <!-- Attendees -->
+                    <!-- Video Call Selector -->
+                    <StackPanel x:Name="EditorVideoSection" Spacing="4">
+                        <TextBlock x:Name="EditorVideoLabel" Text="VIDEO CALL" FontSize="10.5" FontWeight="SemiBold" />
+                        <ComboBox x:Name="EditorVideoCombo"
+                                  HorizontalAlignment="Stretch"
+                                  FontSize="12.5"
+                                  CornerRadius="5"
+                                  SelectionChanged="OnEditorVideoChanged" />
+                        <Border x:Name="EditorVideoLockedRow"
+                                Visibility="Collapsed"
+                                CornerRadius="5"
+                                BorderThickness="1"
+                                Padding="10,6">
+                            <TextBlock x:Name="EditorVideoLockedText"
+                                       FontSize="12"
+                                       TextWrapping="WrapWholeWords" />
+                        </Border>
+                        <TextBlock x:Name="EditorVideoHintText"
+                                   Visibility="Collapsed"
+                                   FontSize="11"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+
+                    <!-- Attendees + Find a Time + Organizer Options -->
                     <StackPanel Spacing="4">
-                        <TextBlock x:Name="EditorAttendeesLabel" Text="ATTENDEES" FontSize="10.5" FontWeight="SemiBold" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="EditorAttendeesLabel" Grid.Column="0" Text="ATTENDEES"
+                                       FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Button x:Name="EditorFindTimeButton"
+                                    Grid.Column="1"
+                                    Height="22"
+                                    Padding="7,0"
+                                    CornerRadius="4"
+                                    BorderThickness="1"
+                                    IsTabStop="False"
+                                    ToolTipService.ToolTip="Find a time when everyone is free (Ctrl+Shift+F)"
+                                    Click="OnEditorFindTimeClick">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Text="Find a Time" FontSize="10.5" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="EditorFindTimeKeyText" Text="⇧^F" FontSize="9.5"
+                                               FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
                         <TextBox x:Name="EditorAttendeesBox" PlaceholderText="alice@example.com, bob@example.com" FontSize="12.5"
-                                 TextWrapping="Wrap" CornerRadius="5" BorderThickness="1" />
+                                 TextWrapping="Wrap" CornerRadius="5" BorderThickness="1"
+                                 TextChanged="OnEditorAttendeesChanged" />
+
+                        <!-- Organizer Options (capability-gated) -->
+                        <StackPanel x:Name="EditorOrganizerOptionsSection" Spacing="6" Margin="0,4,0,0" Visibility="Collapsed">
+                            <Button x:Name="EditorOrganizerOptionsToggle"
+                                    HorizontalAlignment="Left"
+                                    Height="24"
+                                    Padding="4,0"
+                                    CornerRadius="4"
+                                    BorderThickness="0"
+                                    IsTabStop="False"
+                                    Click="OnEditorOrganizerOptionsToggleClick">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <TextBlock x:Name="EditorOrganizerChevron" Text="▸" FontSize="10.5" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="EditorOrganizerToggleLabel" Text="Organizer options" FontSize="11.5" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Border x:Name="EditorOrganizerOptionsBorder"
+                                    Visibility="Collapsed"
+                                    CornerRadius="5"
+                                    BorderThickness="1"
+                                    Padding="10,8">
+                                <StackPanel x:Name="EditorOrganizerOptionsPanel" Spacing="6" />
+                            </Border>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- Description -->
