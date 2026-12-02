@@ -1,0 +1,29 @@
+From: Charging Team <billing@charging.test.invalid>
+To: Me <me@test.invalid>
+Subject: Charging invoice
+Date: Tue, 01 Dec 2026 04:19:42 +0100
+Message-ID: <ui-19-centered-layout@test.invalid>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"><html><head><style type=
+=3D"text/css">
+.s0 { font-family: sans-serif; font-size: 10pt; color: black; }
+.s7 { font-family: Arial; padding: 0pt 30px; border: 1px solid rgb(224, 224=
+, 224); }
+.s8 { font-size: 14px; padding: 1pt; }
+</style></head><body class=3D"s0" style=3D"margin:0px;">
+<table cellpadding=3D"0" style=3D"border-collapse:collapse; width:100%;"><t=
+r><td valign=3D"top">
+<table style=3D"border-collapse: collapse; width: 100%;">
+<col style=3D"width: 50%;"><col style=3D"width: 720px;"><col style=3D"width=
+: 50%;">
+<tr valign=3D"top"><td></td><td align=3D"center"><div><img src=3D"https://e=
+xample.test/header.jpg" alt=3D"" style=3D"width: 720px;display: block;"></d=
+iv></td><td></td></tr>
+<tr valign=3D"top"><td></td><td class=3D"s7"><div class=3D"s8" style=3D"ove=
+rflow:hidden;">Dear&nbsp;customer,<br><br>Your charging invoice is ready.<b=
+r><br>Billing period: 1 Nov 2026 - 30 Nov 2026<br>Total: 3.80&nbsp;EUR<br><=
+br>Kind regards,<br>The charging team</div></td><td></td></tr>
+</table></td></tr></table></body></html>

@@ -619,6 +619,70 @@ final class Journeys: XCTestCase {
                       "both columns are in view: \(left.frame) and \(right.frame) in \(reader.frame)")
     }
 
+    /// A mail centered in a 720px column between two half-width ones, with
+    /// a header image as wide as that column, keeps the column's width: its
+    /// text reads in lines, not one letter per line.
+    func testCenteredLayoutKeepsItsWidth() throws {
+        let app = try launch()
+        text(app, "Charging invoice").click()
+        app.typeKey(.return, modifierFlags: [])
+        let reader = app.webViews.firstMatch
+        let line = reader.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "invoice is ready")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 10), "the reader shows the invoice")
+        XCTAssertTrue(waitUntil { line.frame.width > 150 && line.frame.height < 40 }, "the sentence reads on one line: \(line.frame)")
+    }
+
+    /// The reader's toolbar has Reply All, which answers everyone on the
+    /// conversation.
+    func testReplyAllFromTheToolbar() throws {
+        let app = try launch()
+        text(app, "AW: Planning day").click()
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 5), "the conversation opens")
+        let button = app.buttons["A"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "the toolbar has Reply All")
+        button.click()
+        let cc = app.textFields["compose-cc"]
+        XCTAssertTrue(cc.waitForExistence(timeout: 5), "the reply shows its Cc")
+        XCTAssertTrue((cc.value as? String)?.contains("carl@test.invalid") == true, "everyone else is on it: \(cc.value ?? "")")
+    }
+
+    /// Esc sets the message being written aside: another conversation opens
+    /// with a click, and C brings the message back as it was left. Esc in
+    /// the list then saves it to Drafts.
+    func testDraftStepsAsideWhileReading() throws {
+        let app = try launch()
+        text(app, "Lunch on Friday").click()
+        app.typeKey("c", modifierFlags: [])
+        let to = app.textFields["compose-to"]
+        XCTAssertTrue(to.waitForExistence(timeout: 5), "c opens compose")
+        app.typeText("ann@test.invalid")
+        let body = app.textViews["compose-body"]
+        body.click()
+        app.typeText("Here are the numbers: ")
+        app.typeKey(.escape, modifierFlags: [])
+        let resume = app.buttons["draft-resume"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 5), "Esc sets the message aside and offers it back")
+
+        text(app, "Re: Quarterly numbers").click()
+        let reader = app.webViews.firstMatch
+        let quote = reader.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "Got them, thanks a lot!")).firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5), "another conversation opens to read")
+        XCTAssertTrue(resume.exists, "with the message still set aside")
+
+        app.typeKey("c", modifierFlags: [])
+        XCTAssertTrue(waitUntil { (body.value as? String)?.hasPrefix("Here are the numbers: ") == true }, "c brings the message back")
+        app.typeText("12")
+        XCTAssertTrue(waitUntil { (body.value as? String)?.hasPrefix("Here are the numbers: 12") == true }, "with the cursor where it was")
+        XCTAssertEqual(to.value as? String, "ann@test.invalid", "and its recipient")
+
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(resume.waitForExistence(timeout: 5), "Esc sets it aside again")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(resume.waitForNonExistence(timeout: 5), "Esc in the list saves it to Drafts")
+        XCTAssertTrue(text(app, "Saved to Drafts").waitForExistence(timeout: 2), "and says so")
+    }
+
     /// Images the user loaded in a conversation stay loaded when they come
     /// back to it, and another conversation from the same sender still
     /// blocks its own.

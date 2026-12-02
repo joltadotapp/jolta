@@ -162,6 +162,12 @@ m.append("INBOX", "", None, raw.encode())'
 	if [ "$t" = testWideImageFitsAndZooms ] || [ "$t" = testWideLayoutFitsTheReader ]; then
 		"$JOLTA" --data-dir "$dir" import me@test.invalid inbox "$FIXTURES/14-wide-screenshot.eml" "$FIXTURES/15-wide-layout.eml" >/dev/null
 	fi
+	if [ "$t" = testCenteredLayoutKeepsItsWidth ]; then
+		"$JOLTA" --data-dir "$dir" import me@test.invalid inbox "$FIXTURES/19-centered-layout.eml" >/dev/null
+	fi
+	if [ "$t" = testReplyAllFromTheToolbar ]; then
+		"$JOLTA" --data-dir "$dir" import me@test.invalid inbox "$FIXTURES/10-planning.eml" >/dev/null
+	fi
 	if [ "$t" = testLoadedImagesStayLoaded ]; then
 		"$JOLTA" --data-dir "$dir" import me@test.invalid inbox "$FIXTURES/17-autumn-images.eml" "$FIXTURES/18-winter-images.eml" >/dev/null
 	fi
