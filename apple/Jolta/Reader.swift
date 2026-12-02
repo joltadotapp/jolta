@@ -497,10 +497,16 @@ final class ImageSource {
     /// The messages whose remote images the user allowed.
     var allowed: Set<Int64> = []
 
-    /// Hides every remote image outside the allowed messages.
+    /// Hides every remote image outside the allowed messages. In mail built
+    /// from tables, one with a width keeps that width, invisible and without
+    /// height: it can be what holds a fixed-width column open. Only as a
+    /// block, since a blocked image is broken and WebKit gives a broken
+    /// inline image no width.
     var css: String {
         let shown = allowed.sorted().map { ":not([src^=\"x-remote:\($0)/\"])" }.joined()
-        return "body:not(#jolta-a):not(#jolta-b) .jolta-body img[src^=\"x-remote:\"]\(shown) { display: none !important; }"
+        let blocked = "body:not(#jolta-a):not(#jolta-b) .jolta-body img[src^=\"x-remote:\"]\(shown)"
+        let sized = "body:not(#jolta-a):not(#jolta-b) .jolta-body.jolta-wide img[src^=\"x-remote:\"]:is([width], [style*=\"width\"])\(shown)"
+        return "\(blocked) { display: none !important; } \(sized) { display: block !important; visibility: hidden !important; height: 0 !important; }"
     }
 
     var style: String { "<style id=\"jolta-images\">\(css)</style>" }
@@ -1250,7 +1256,8 @@ enum ReaderStyle {
     .jolta-notice { margin: 0 0 18px; color: var(--tx2); }
     .jolta-body { padding: 14px 0 24px; max-width: 62ch; overflow-wrap: anywhere; }
     .jolta-body img { max-width: 100%; height: auto; }
-    .jolta-body.jolta-wide { max-width: 100%; width: fit-content; margin: 0 auto; overflow-x: auto; }
+    .jolta-body.jolta-wide { max-width: 100%; width: fit-content; margin: 0 auto; overflow-x: auto; overflow-wrap: break-word; }
+    .jolta-body.jolta-wide td img { max-width: none; }
     .jolta-body img.jolta-fit { height: auto !important; }
     .jolta-body img.jolta-fit:not(.jolta-full):not(a[href] img) { cursor: zoom-in; }
     .jolta-body img.jolta-natural, .jolta-body img.jolta-full { max-width: none !important; }
