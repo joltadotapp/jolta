@@ -354,7 +354,7 @@ final class AppModel {
     /// An inbox, fully downloaded, with nothing in it: the calm screen
     /// takes the list and the reader. Not for searches or sections.
     var isInboxZero: Bool {
-        guard listCount == 0, search.isEmpty, section == nil, !writing, unsyncedSource.isEmpty else { return false }
+        guard listCount == 0, search.isEmpty, section == nil, compose == nil, unsyncedSource.isEmpty else { return false }
         switch source {
         case .unifiedInbox: return !accounts.isEmpty
         case .mailbox(let id, _): return accounts.flatMap(\.mailboxes).first { $0.id == id }?.role == "inbox"
@@ -1114,10 +1114,10 @@ final class AppModel {
         composeSession += 1
     }
 
-    /// A new message, from the account whose mailbox is in view, or the one
-    /// set aside.
-    func startCompose() {
-        if composeAside { return resumeCompose() }
+    /// A new message, from the account whose mailbox is in view, or with
+    /// `resuming`, the one set aside.
+    func startCompose(resuming: Bool = true) {
+        if composeAside, resuming { return resumeCompose() }
         let mailbox: Int64? = if case .mailbox(let id, _) = source { id } else { nil }
         openCompose((try? core.newCompose(mailboxId: mailbox)) ?? .blank)
     }
@@ -1277,6 +1277,8 @@ final class AppModel {
             resumePlace = body.map { .body($0.selectedRange()) }
         }
         composeAside = true
+        // In one column the draft bar is in the reader: it stays in sight.
+        showReader()
         requestListFocus()
     }
 

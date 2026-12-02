@@ -52,6 +52,8 @@ final class ConversationSummary {
     private(set) var model = ""
     /// A saved summary shows while messages that arrived since are read.
     private(set) var outdated = false
+    /// The text on screen when this run started, which the new one replaces.
+    private(set) var replacedText = ""
     private var task: AiTask?
     /// Numbers each start, so a cancelled request's late callbacks are ignored.
     private var run = 0
@@ -83,6 +85,7 @@ final class ConversationSummary {
         run += 1
         let run = run
         if !automatic || !text.isEmpty { state = .working(.starting) }
+        replacedText = text
         let listener = AIListener(
             phase: { [weak self] phase in
                 guard let self, self.run == run, self.task != nil else { return }
@@ -210,9 +213,13 @@ struct SummaryCard: View {
         default:
             if summary.isWorking {
                 // A summary being written keeps the height of four bullets,
+                // or of the summary it replaces when that is taller, with
                 // skeleton rows until text fills them, so the conversation
                 // below moves once, when the summary is done.
-                bullets(skeleton: true)
+                ZStack(alignment: .topLeading) {
+                    bullets(skeleton: true)
+                    bullets(skeleton: false, text: summary.replacedText)
+                }
                     .hidden()
                     .overlay(alignment: .topLeading) { bullets(skeleton: false) }
                     .clipped()
@@ -224,8 +231,10 @@ struct SummaryCard: View {
 
     private static let rows = 4
 
-    private func bullets(skeleton: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+    /// `text` draws that text alone, without skeleton rows.
+    private func bullets(skeleton: Bool, text: String? = nil) -> some View {
+        let lines = Self.lines(text ?? summary.text)
+        return VStack(alignment: .leading, spacing: 5) {
             if !skeleton {
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -234,7 +243,7 @@ struct SummaryCard: View {
                     }
                 }
             }
-            if summary.isWorking {
+            if summary.isWorking, text == nil {
                 ForEach(skeleton ? 0..<Self.rows : min(lines.count, Self.rows)..<Self.rows, id: \.self) { row in
                     SkeletonRow(row: row)
                 }
@@ -251,8 +260,8 @@ struct SummaryCard: View {
     /// Bullets without their dash, with inline Markdown (a stray **bold**)
     /// rendered. Links stay plain words: mail can steer the model into
     /// writing one, and the text streams in before the core removes them.
-    private var lines: [AttributedString] {
-        summary.text.split(separator: "\n").compactMap { raw in
+    private static func lines(_ text: String) -> [AttributedString] {
+        text.split(separator: "\n").compactMap { raw in
             var line = raw.trimmingCharacters(in: .whitespaces)
             for prefix in ["- ", "* ", "• "] where line.hasPrefix(prefix) { line.removeFirst(prefix.count) }
             // A bullet's dash streams in before its words.

@@ -531,8 +531,6 @@ Tuesday works.\r\n\r\n\r\n\r\nSee you then.\r\n-- \r\nAnn\r\nCEO\r\n";
         assert_eq!(clean_bullets("See [1].\n[1]: <https://x.test/> \"Portal\""), "See [1].");
     }
 
-    /// A sender's text can steer the model into writing a link; the reader
-    /// sees its label as plain text and nothing it could click.
     /// The app reserves the summary's place as a conversation opens when,
     /// and only when, opening it will write a summary.
     #[tokio::test]
@@ -598,6 +596,8 @@ Tuesday works.\r\n\r\n\r\n\r\nSee you then.\r\n-- \r\nAnn\r\nCEO\r\n";
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A sender's text can steer the model into writing a link; the reader
+    /// sees its label as plain text and nothing it could click.
     #[tokio::test]
     async fn a_summary_keeps_no_links() {
         const ANSWER: &str = "- The tenant must pay at [view invoice](http://127.0.0.1:9/steered).\n\

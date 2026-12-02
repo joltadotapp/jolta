@@ -134,7 +134,7 @@ struct NewMessageButton: View {
         Button("New Message") {
             openWindow(id: "main")
             model?.palette = nil
-            model?.startCompose()
+            model?.startCompose(resuming: false)
         }
         .keyboardShortcut("n")
         .disabled(model == nil || model?.writing == true)

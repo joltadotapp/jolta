@@ -21,7 +21,7 @@ struct ContentView: View {
                 // Over the list and reader; the list stays underneath for the keys.
                 if model.isInboxZero, model.mode == .mail {
                     let side: CGFloat = columns.sidebar ? Theme.sidebarWidth : 0
-                    InboxZero(compose: model.startCompose)
+                    InboxZero(compose: { model.startCompose() })
                         // The scene covers the list, and with it the list's toast.
                         .overlay(alignment: .bottom) { ToastLayer(model: model) }
                         .frame(width: geo.size.width - side - (columns.panel ? MailColumns.panel : 0), height: geo.size.height)

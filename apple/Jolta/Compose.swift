@@ -251,6 +251,7 @@ struct ComposeView: View {
             RichTextEditor(text: draft.body, core: model.core, isMessageBody: true) { body in
                 switch model.takeResumePlace() {
                 case .field(let field):
+                    if field == .cc || field == .bcc { showCc = true }
                     focus = field
                     return
                 case .body(let range):
