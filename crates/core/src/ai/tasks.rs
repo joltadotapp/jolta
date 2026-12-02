@@ -512,6 +512,71 @@ Tuesday works.\r\n\r\n\r\n\r\nSee you then.\r\n-- \r\nAnn\r\nCEO\r\n";
 
     /// A sender's text can steer the model into writing a link; the reader
     /// sees its label as plain text and nothing it could click.
+    /// The app reserves the summary's place as a conversation opens when,
+    /// and only when, opening it will write a summary.
+    #[tokio::test]
+    async fn a_summary_is_due_for_long_conversations_without_a_current_one() {
+        crate::secrets::use_memory_store();
+        let dir = std::env::temp_dir().join(format!("jolta-ai-summary-due-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let jolta = Jolta::open(&dir).unwrap();
+        jolta
+            .store
+            .write(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO account (id, kind, address, username, secret_ref, created) VALUES (1, 'imap', 'me@example.com', 'me', 'a1', 0);
+                     INSERT INTO mailbox (id, account_id, remote_id, name, role) VALUES (1, 1, 'INBOX', 'Inbox', 'inbox');",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let message = |n: u32, reply: bool| {
+            let refs = if reply { "In-Reply-To: <1@example.test>\r\nReferences: <1@example.test>\r\n" } else { "" };
+            format!(
+                "From: Ann <ann@example.test>\r\nTo: me@example.com\r\nSubject: Plan\r\nMessage-ID: <{n}@example.test>\r\n{refs}\
+                 Date: Tue, 17 Nov 2026 1{n}:00:00 +0100\r\n\r\nPart {n} of the plan.\r\n"
+            )
+        };
+        let first = crate::import::import_raw(&jolta, AccountId(1), MailboxId(1), message(1, false).as_bytes()).unwrap();
+        let thread: ThreadId = jolta.store.read(|c| Ok(c.query_row("SELECT thread_id FROM message WHERE id = ?1", [first], |r| r.get(0))?)).unwrap();
+        async fn due(jolta: &Jolta, thread: ThreadId) -> bool {
+            summary_due(jolta, thread, Origin::Opened).await.unwrap()
+        }
+
+        assert!(!due(&jolta, thread).await, "no model chosen");
+        jolta
+            .store
+            .write(|tx| {
+                let mut s = super::super::settings(tx)?;
+                s.provider = Some(super::super::Provider::OpenAi);
+                s.openai = super::super::Remote { base_url: "http://127.0.0.1:9".into(), model: "fixture".into() };
+                s.auto_summary = true;
+                super::super::save_settings(tx, &s)
+            })
+            .unwrap();
+        assert!(!due(&jolta, thread).await, "one short message");
+        for n in 2..=3 {
+            crate::import::import_raw(&jolta, AccountId(1), MailboxId(1), message(n, true).as_bytes()).unwrap();
+        }
+        assert!(due(&jolta, thread).await, "three messages");
+        let newest = jolta.store.read(|c| newest_message(c, thread)).unwrap().unwrap();
+        let summary = Summary { text: "- The plan.".into(), model: "fixture".into(), last_message: newest };
+        jolta.store.write(|tx| save_summary(tx, thread, &summary)).unwrap();
+        assert!(!due(&jolta, thread).await, "the saved summary is current");
+        crate::import::import_raw(&jolta, AccountId(1), MailboxId(1), message(4, true).as_bytes()).unwrap();
+        assert!(due(&jolta, thread).await, "a reply came after the saved summary");
+        jolta
+            .store
+            .write(|tx| {
+                let mut s = super::super::settings(tx)?;
+                s.auto_summary = false;
+                super::super::save_settings(tx, &s)
+            })
+            .unwrap();
+        assert!(!due(&jolta, thread).await, "automatic summaries off");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn a_summary_keeps_no_links() {
         const ANSWER: &str = "- The tenant must pay at [view invoice](http://127.0.0.1:9/steered).\n\
