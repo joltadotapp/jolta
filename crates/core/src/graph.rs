@@ -593,7 +593,18 @@ fn apply_delta(tx: &rusqlite::Connection, account_id: AccountId, mailbox_id: Mai
                 ids.push(id);
                 n += 1;
             }
-            store::Inserted::Existing(_) => c += 1,
+            store::Inserted::Existing(id) => {
+                // Outlook can replace a saved message under the same id with
+                // the version it sends, with a new time: download it again.
+                let replaced = tx.execute(
+                    "UPDATE message SET date = ?2, snippet = ?3, blob = NULL WHERE id = ?1 AND date != ?2 AND blob IS NOT NULL",
+                    rusqlite::params![id, message.date, mime::snippet(item["bodyPreview"].as_str().unwrap_or_default())],
+                )?;
+                if replaced > 0 {
+                    tx.execute("DELETE FROM message_fts WHERE rowid = ?1", [id])?;
+                }
+                c += 1;
+            }
         }
     }
     Ok(Delta { new: n, removed: r, changed: c, new_ids: ids, unfiled })
@@ -773,7 +784,7 @@ mod tests {
                     "INSERT INTO account (id, kind, address, username, secret_ref, created) VALUES (1, 'graph', 'a@x', 'a@x', 'r', 0);
                      INSERT INTO mailbox (id, account_id, remote_id, name, role, delta_link) VALUES (1, 1, 'in', 'Inbox', 'inbox', '{dead}');
                      INSERT INTO thread (id, account_id) VALUES (1, 1);
-                     INSERT INTO message (id, account_id, remote_id, thread_id, date, flags, blob) VALUES (7, 1, 'kept', 1, 0, 0, 'body7'), (8, 1, 'gone', 1, 0, 0, NULL);
+                     INSERT INTO message (id, account_id, remote_id, thread_id, date, flags, blob) VALUES (7, 1, 'kept', 1, 1794128400, 0, 'body7'), (8, 1, 'gone', 1, 0, 0, NULL);
                      INSERT INTO message_mailbox (mailbox_id, message_id) VALUES (1, 7), (1, 8);"
                 ))?;
                 Ok(())
