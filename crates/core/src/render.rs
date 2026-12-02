@@ -1064,6 +1064,16 @@ input[value^="a"] { background: url(http://evil.test/5) }
         }
     }
 
+    /// A page title is for a browser's tab, not the message: billing mail
+    /// that names its template "Customer Notification" doesn't show it.
+    #[test]
+    fn a_page_title_is_not_message_text() {
+        let raw = "Subject: t\r\nContent-Type: text/html\r\n\r\n<html><head><title>Customer Notification</title></head><body><p>Your invoice is ready.</p></body></html>\r\n";
+        let out = render_thread(&[view(raw.as_bytes())], "");
+        assert!(!out.html.contains("Customer Notification"), "{}", out.html);
+        assert!(out.html.contains("Your invoice is ready."));
+    }
+
     fn view(raw: &[u8]) -> MessageView<'_> {
         MessageView { id: 1, from: "a", to: "b", date: "today", snippet: "", raw, open: true, vip: false, protection: &Protection::None, cards: &[] }
     }
