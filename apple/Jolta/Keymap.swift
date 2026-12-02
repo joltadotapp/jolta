@@ -188,8 +188,8 @@ extension AppModel {
     /// conversation under the cursor when it acts on one, and not while a
     /// message is being written. Undo also takes a calendar change back.
     func offers(_ command: Command) -> Bool {
-        if command == .undo { return compose == nil }
-        return mode == .mail && compose == nil && (!command.needsThread || cursorRow != nil)
+        if command == .undo { return !writing }
+        return mode == .mail && !writing && (!command.needsThread || cursorRow != nil)
     }
 
     /// Edit › Undo: the typing in the text field that has the keyboard,

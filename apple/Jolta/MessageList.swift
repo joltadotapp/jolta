@@ -267,8 +267,12 @@ struct MessageList: NSViewRepresentable {
 
         /// In Drafts a click edits the draft; J and K still read through
         /// them. In one column a click brings the conversation over the list.
+        /// While a message is being written, a click on a row sets it aside
+        /// to read the conversation.
         @objc func clicked() {
-            guard let table, table.clickedRow >= 0, table.numberOfSelectedRows == 1 else { return }
+            guard let table, table.clickedRow >= 0 else { return }
+            if !model.showsDrafts { model.setComposeAside() }
+            guard table.numberOfSelectedRows == 1 else { return }
             if model.showsDrafts { openSelected() } else { model.showReader() }
         }
 
@@ -427,7 +431,7 @@ struct MessageList: NSViewRepresentable {
                 guard model.readsConversation else { return false }
                 model.scrollReader(pages: event.modifierFlags.contains(.shift) ? -1 : 1)
                 return true
-            case 53: return clearSelection() || model.backToList()
+            case 53: return clearSelection() || model.backToList() || model.closeAsideCompose()
             default: break
             }
             // `characters` keeps what Shift and Option produce, so `#` and `?`

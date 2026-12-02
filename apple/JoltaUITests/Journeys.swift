@@ -210,7 +210,7 @@ final class Journeys: XCTestCase {
     }
 
     /// While a message is being written, Esc closes the shortcut sheet
-    /// first and leaves the message open.
+    /// first and leaves the message open; the next Esc sets it aside.
     func testEscInComposeClosesTheShortcutSheetFirst() throws {
         let app = try launch()
         app.typeKey("c", modifierFlags: [])
@@ -225,7 +225,7 @@ final class Journeys: XCTestCase {
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5), "Esc closes them")
         XCTAssertTrue(to.exists, "and the message stays open")
         app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(to.waitForNonExistence(timeout: 5), "a second Esc closes the message")
+        XCTAssertTrue(to.waitForNonExistence(timeout: 5), "a second Esc sets the message aside")
     }
 
     /// The shortcut sheet opens with the keyboard in its filter: typing
@@ -459,7 +459,7 @@ final class Journeys: XCTestCase {
         let to = app.textFields["compose-to"]
         XCTAssertTrue(to.waitForExistence(timeout: 5), "c opens compose")
         app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(to.waitForNonExistence(timeout: 5), "Esc closes it")
+        XCTAssertTrue(to.waitForNonExistence(timeout: 5), "Esc sets it aside")
         XCTAssertTrue(pill.waitForExistence(timeout: 5), "the pill is back over the reader")
         RunLoop.current.run(until: Date() + 3)
         XCTAssertEqual(count(), before, "the reply below the view stays unread")
@@ -525,7 +525,7 @@ final class Journeys: XCTestCase {
         RunLoop.current.run(until: Date() + 6)
         XCTAssertEqual(count(), before, "it stays unread while compose covers the reader")
         app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(to.waitForNonExistence(timeout: 5), "Esc closes compose")
+        XCTAssertTrue(to.waitForNonExistence(timeout: 5), "Esc sets compose aside")
         XCTAssertTrue(waitUntil(timeout: 10) { count() != before }, "the delay runs again once the reader shows")
     }
 

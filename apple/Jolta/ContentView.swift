@@ -229,7 +229,7 @@ extension ContentView {
         // In one column the list and the reader lie side by side, each as
         // wide as the window, and the pair slides: the list stays in the
         // window for the keys while the reader is over it.
-        let readerOver = columns.single && (model.readerUp || model.compose != nil)
+        let readerOver = columns.single && (model.readerUp || model.writing)
         return HStack(spacing: 0) {
             if columns.sidebar {
                 Sidebar(model: model)
@@ -1083,77 +1083,120 @@ struct ReaderColumn: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.compose == nil {
-            // A narrowing reader sheds, in turn, the reply buttons' words, the
-            // position, the J K hint and the triage buttons' words.
-            ViewThatFits(in: .horizontal) {
-                bar(titles: true, replyTitles: true, position: true, jk: true)
-                bar(titles: true, replyTitles: false, position: true, jk: true)
-                bar(titles: true, replyTitles: false, position: false, jk: true)
-                bar(titles: true, replyTitles: false, position: false, jk: false)
-                bar(titles: false, replyTitles: false, position: true, jk: true)
-                bar(titles: false, replyTitles: false, position: false, jk: false)
-            }
-            // A toolbar button's icon sits 7 points inside it.
-            .padding(.leading, max(Theme.gutter - 7, headerInset))
-            .padding(.trailing, 20)
-            .frame(height: Theme.headerHeight)
-            .background(TitleBarArea())
-            .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.line2)).frame(height: 1) }
-            }
-            if model.compose != nil {
+            if model.writing {
                 ComposeView(model: model)
                     .id(model.composeSession)
                     .transition(.opacity)
-            } else if model.isMultiSelection {
-                VStack(spacing: 6) {
-                    Text("\(model.selectedThreads.count) conversations selected")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color(Theme.text2))
-                    Text("Archive, Trash, Unread, Star and VIP (!) act on all of them.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color(Theme.text3))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let failure = model.openFailure {
-                VStack(spacing: 8) {
-                    Text("Jolta couldn't open this conversation").font(.system(size: Theme.title, weight: .medium)).foregroundStyle(Color(Theme.text2))
-                    Text(failure.message)
-                        .font(.system(size: Theme.small))
-                        .foregroundStyle(Color(Theme.dangerText))
-                        .multilineTextAlignment(.center)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: 420)
-                    KitButton(title: "Retry") { model.open(threadID: failure.threadID) }
-                        .padding(.top, 6)
-                        .accessibilityIdentifier("reader-retry")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let thread = model.openThread {
-                if let summary = model.summary, summary.threadID == thread.threadId {
-                    SummaryCard(summary: summary, label: model.ai.label) { model.openSettings(.ai) }
-                        .animation(Theme.quick, value: summary.state)
-                }
-                ReaderView(thread: thread, model: model, onAttachment: model.openAttachment,
-                           onSaveAll: { model.saveAttachments(message: $0) }, onUnsubscribe: model.unsubscribe)
             } else {
-                // Rows but none open: at launch, or after the open one left by
-                // itself. An empty list says so itself.
-                VStack(spacing: 10) {
-                    if model.selectedThreadID != nil {
-                        Text("Loading conversation…").foregroundStyle(Color(Theme.text3))
-                    } else if model.listCount > 0 {
-                        Text("No conversation open").foregroundStyle(Color(Theme.text3))
-                        HStack(spacing: 5) {
-                            KeyCap(key: "J")
-                            KeyCap(key: "↩")
-                            Text("open the first one").font(.system(size: Theme.small)).foregroundStyle(Color(Theme.text3))
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                toolbar
+                content
+                if model.composeAside { DraftBar(model: model) }
             }
         }
-        .animation(Theme.quick, value: model.compose != nil)
+        .animation(Theme.quick, value: model.writing)
+    }
+
+    private var toolbar: some View {
+        // A narrowing reader sheds, in turn, the reply buttons' words, the
+        // position, the J K hint and the triage buttons' words.
+        ViewThatFits(in: .horizontal) {
+            bar(titles: true, replyTitles: true, position: true, jk: true)
+            bar(titles: true, replyTitles: false, position: true, jk: true)
+            bar(titles: true, replyTitles: false, position: false, jk: true)
+            bar(titles: true, replyTitles: false, position: false, jk: false)
+            bar(titles: false, replyTitles: false, position: true, jk: true)
+            bar(titles: false, replyTitles: false, position: false, jk: false)
+        }
+        // A toolbar button's icon sits 7 points inside it.
+        .padding(.leading, max(Theme.gutter - 7, headerInset))
+        .padding(.trailing, 20)
+        .frame(height: Theme.headerHeight)
+        .background(TitleBarArea())
+        .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.line2)).frame(height: 1) }
+    }
+
+    @ViewBuilder private var content: some View {
+        if model.isMultiSelection {
+            VStack(spacing: 6) {
+                Text("\(model.selectedThreads.count) conversations selected")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Color(Theme.text2))
+                Text("Archive, Trash, Unread, Star and VIP (!) act on all of them.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(Theme.text3))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let failure = model.openFailure {
+            VStack(spacing: 8) {
+                Text("Jolta couldn't open this conversation").font(.system(size: Theme.title, weight: .medium)).foregroundStyle(Color(Theme.text2))
+                Text(failure.message)
+                    .font(.system(size: Theme.small))
+                    .foregroundStyle(Color(Theme.dangerText))
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: 420)
+                KitButton(title: "Retry") { model.open(threadID: failure.threadID) }
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("reader-retry")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let thread = model.openThread {
+            if let summary = model.summary, summary.threadID == thread.threadId {
+                SummaryCard(summary: summary, label: model.ai.label) { model.openSettings(.ai) }
+                    .animation(Theme.quick, value: summary.state)
+            }
+            ReaderView(thread: thread, model: model, onAttachment: model.openAttachment,
+                       onSaveAll: { model.saveAttachments(message: $0) }, onUnsubscribe: model.unsubscribe)
+        } else {
+            // Rows but none open: at launch, or after the open one left by
+            // itself. An empty list says so itself.
+            VStack(spacing: 10) {
+                if model.selectedThreadID != nil {
+                    Text("Loading conversation…").foregroundStyle(Color(Theme.text3))
+                } else if model.listCount > 0 {
+                    Text("No conversation open").foregroundStyle(Color(Theme.text3))
+                    HStack(spacing: 5) {
+                        KeyCap(key: "J")
+                        KeyCap(key: "↩")
+                        Text("open the first one").font(.system(size: Theme.small)).foregroundStyle(Color(Theme.text3))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+/// The message set aside, under the reader: C or Resume brings it back,
+/// Esc in the list saves it to Drafts.
+private struct DraftBar: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "square.and.pencil").foregroundStyle(Color(Theme.text3))
+            Text(subject)
+                .foregroundStyle(Color(Theme.text2))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            KitButton(title: "Discard", icon: "trash", kind: .quiet, size: .small, showsTitle: false) { model.discardCompose() }
+                .help("Discard the message")
+                .accessibilityIdentifier("draft-discard")
+            KitButton(title: "Resume", key: "C", size: .small) { model.resumeCompose() }
+                .accessibilityIdentifier("draft-resume")
+        }
+        .font(.system(size: Theme.body))
+        .padding(.leading, Theme.gutter)
+        .padding(.trailing, 14)
+        .frame(height: 44)
+        .background(Color(Theme.reader))
+        .overlay(alignment: .top) { Rectangle().fill(Color(Theme.line2)).frame(height: 1) }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private var subject: String {
+        let subject = model.compose?.subject.trimmingCharacters(in: .whitespaces) ?? ""
+        return subject.isEmpty ? "New message" : subject
     }
 }

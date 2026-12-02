@@ -145,7 +145,7 @@ struct PaletteView: View {
                 model.confirmEmpty = model.source
             })
         }
-        if model.compose != nil {
+        if model.writing {
             out.append(PaletteItem(id: "insert-availability", title: "Insert My Availability", detail: "Free times in the next working days",
                                    icon: "calendar.badge.clock") { [model] in model.insertMyAvailability() })
         } else if model.selectedThreadID != nil {

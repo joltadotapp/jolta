@@ -243,15 +243,36 @@ final class AppModel {
     /// Each message opened in compose gets its own number, so the editor
     /// starts afresh, cursor included, even in place of another message.
     private(set) var composeSession = 0
-    /// The message being written, shown in place of the reader.
-    /// Compose lives in mail mode; starting one from calendar mode goes there.
+    /// The message being written, shown in place of the reader unless it is
+    /// set aside. Compose lives in mail mode; starting one from calendar mode
+    /// goes there.
     var compose: ComposeData? {
         didSet {
-            if compose != nil, mode == .calendar { mode = .mail }
-            // The reader skipped calendar changes while compose covered it.
-            if compose == nil, oldValue != nil { refreshOpenThread() }
-            if (compose == nil) != (oldValue == nil) { readShownSoon() }
+            let aside = composeAside
+            if compose == nil { composeAside = false }
+            if writing, mode == .calendar { mode = .mail }
+            coverChanged(was: oldValue != nil && !aside)
         }
+    }
+    /// Esc set the message being written aside: the reader shows again
+    /// until C or Resume brings the message back.
+    private(set) var composeAside = false {
+        didSet { coverChanged(was: compose != nil && !oldValue) }
+    }
+    /// The header field with the keyboard while writing, as compose reports it.
+    @ObservationIgnored var composeFocus: ComposeView.Field?
+    /// Where the keyboard goes when the message set aside comes back.
+    enum ResumePlace { case field(ComposeView.Field), body(NSRange) }
+    @ObservationIgnored private var resumePlace: ResumePlace?
+
+    /// The message being written covers the reader.
+    var writing: Bool { compose != nil && !composeAside }
+
+    private func coverChanged(was: Bool) {
+        guard was != writing else { return }
+        // The reader skipped calendar changes while compose covered it.
+        if !writing { refreshOpenThread() }
+        readShownSoon()
     }
     /// The AI settings, and the models that can run on this Mac.
     private(set) var ai: AiSettingsInfo
@@ -333,7 +354,7 @@ final class AppModel {
     /// An inbox, fully downloaded, with nothing in it: the calm screen
     /// takes the list and the reader. Not for searches or sections.
     var isInboxZero: Bool {
-        guard listCount == 0, search.isEmpty, section == nil, compose == nil, unsyncedSource.isEmpty else { return false }
+        guard listCount == 0, search.isEmpty, section == nil, !writing, unsyncedSource.isEmpty else { return false }
         switch source {
         case .unifiedInbox: return !accounts.isEmpty
         case .mailbox(let id, _): return accounts.flatMap(\.mailboxes).first { $0.id == id }?.role == "inbox"
@@ -771,7 +792,7 @@ final class AppModel {
     /// message being written, else to the list, where a typed letter is a
     /// command.
     func returnKeyboard() {
-        if compose != nil, let body = RichTextView.messageBody {
+        if writing, let body = RichTextView.messageBody {
             body.window?.makeFirstResponder(body)
         } else {
             requestListFocus()
@@ -801,7 +822,7 @@ final class AppModel {
     private(set) var findRequest = 0
 
     /// A conversation is open in a reader that is in sight.
-    var readsConversation: Bool { mode == .mail && openThread != nil && compose == nil && (!singleColumn || readerUp) }
+    var readsConversation: Bool { mode == .mail && openThread != nil && !writing && (!singleColumn || readerUp) }
 
     func scrollReader(pages: Int) {
         if readsConversation { readerScroll = (readerScroll.count + 1, pages) }
@@ -821,7 +842,7 @@ final class AppModel {
 
     /// Esc in one column: back from the conversation to the list. False when the list already shows.
     func backToList() -> Bool {
-        guard singleColumn, readerUp, compose == nil else { return false }
+        guard singleColumn, readerUp, !writing else { return false }
         readerUp = false
         readShownSoon()
         return true
@@ -1083,6 +1104,9 @@ final class AppModel {
     /// Opens a message in compose, in place of any other. The compose pane
     /// lives beside the mail list, so the calendar's messages open here too.
     func openCompose(_ message: ComposeData) {
+        // One message at a time: a message set aside goes to Drafts first.
+        if composeAside { closeCompose() }
+        resumePlace = nil
         composeReminder = nil
         composeSchedule = nil
         composeError = nil
@@ -1090,8 +1114,10 @@ final class AppModel {
         composeSession += 1
     }
 
-    /// A new message, from the account whose mailbox is in view.
+    /// A new message, from the account whose mailbox is in view, or the one
+    /// set aside.
     func startCompose() {
+        if composeAside { return resumeCompose() }
         let mailbox: Int64? = if case .mailbox(let id, _) = source { id } else { nil }
         openCompose((try? core.newCompose(mailboxId: mailbox)) ?? .blank)
     }
@@ -1102,7 +1128,7 @@ final class AppModel {
         Task {
             do {
                 guard let draft = try await core.openDraft(threadId: threadID) else { return open(threadID: threadID) }
-                if compose?.draftId == draft.draftId { return }
+                if compose?.draftId == draft.draftId { return resumeCompose() }
                 if compose != nil { closeCompose() }
                 openCompose(draft)
             } catch {
@@ -1235,6 +1261,44 @@ final class AppModel {
         if let id = try? core.saveDraft(compose: draft), compose?.draftId == nil {
             compose?.draftId = id
         }
+    }
+
+    /// Esc while writing, or a click on a conversation: the message steps
+    /// aside, saved as a draft, and the list gets the keyboard back. A
+    /// scheduled message closes, back in the outbox for its time.
+    func setComposeAside() {
+        guard writing else { return }
+        if composeSchedule != nil { return closeCompose() }
+        saveDraft()
+        let body = RichTextView.messageBody
+        if let field = composeFocus, NSApp.keyWindow?.firstResponder !== body {
+            resumePlace = .field(field)
+        } else {
+            resumePlace = body.map { .body($0.selectedRange()) }
+        }
+        composeAside = true
+        requestListFocus()
+    }
+
+    /// C, Resume or the draft's row: the message set aside comes back.
+    func resumeCompose() {
+        guard composeAside else { return }
+        mode = .mail
+        composeAside = false
+    }
+
+    /// Where compose puts the keyboard as it comes back, once.
+    func takeResumePlace() -> ResumePlace? {
+        defer { resumePlace = nil }
+        return resumePlace
+    }
+
+    /// Esc in the list with a message set aside saves it to Drafts. False
+    /// when nothing is set aside.
+    func closeAsideCompose() -> Bool {
+        guard composeAside else { return false }
+        closeCompose()
+        return true
     }
 
     /// Closes the editor and keeps what was written as a draft, or, for a
@@ -1374,7 +1438,7 @@ final class AppModel {
     /// Re-renders the open conversation after mail changed (a reply came
     /// in, a message moved). Leaves read state alone: a refresh is not a read.
     private func refreshOpenThread() {
-        guard let threadID = selectedThreadID, openThread?.threadId == threadID, compose == nil else { return }
+        guard let threadID = selectedThreadID, openThread?.threadId == threadID, !writing else { return }
         refreshes += 1
         let refresh = refreshes
         Task {
@@ -1435,7 +1499,7 @@ final class AppModel {
     /// Mail shows the reader, beside the list or over it, with its page in
     /// and nothing over it: not Compose, a multiple selection or a failed open.
     private var readerShows: Bool {
-        mode == .mail && (!singleColumn || readerUp) && compose == nil && !isMultiSelection && openFailure == nil && !readerLoading
+        mode == .mail && (!singleColumn || readerUp) && !writing && !isMultiSelection && openFailure == nil && !readerLoading
     }
 
     /// Starts the mark-read delay for the messages the reader has shown,

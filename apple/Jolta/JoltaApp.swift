@@ -78,11 +78,11 @@ struct JoltaApp: App {
                 // While a text editor has the keyboard, ⌘U underlines.
                 Button("Unsubscribe") { model?.run(.unsubscribe) }
                     .keyboardShortcut(FormatState.shared.editing ? nil : KeyboardShortcut("u"))
-                    .disabled(model?.compose != nil)
+                    .disabled(model?.writing == true)
                 // While writing, ⌘J belongs to Write with AI in the compose view.
                 Button(model?.searchFocused == true ? "Search with AI" : "Summarize") { model?.run(.summarize) }
                     .keyboardShortcut("j")
-                    .disabled(model?.compose != nil || (model?.openThread == nil && model?.searchFocused != true))
+                    .disabled(model?.writing == true || (model?.openThread == nil && model?.searchFocused != true))
             }
             CommandMenu("Go") {
                 Button("Mail") { model?.mode = .mail }
@@ -137,7 +137,7 @@ struct NewMessageButton: View {
             model?.startCompose()
         }
         .keyboardShortcut("n")
-        .disabled(model == nil || model?.compose != nil)
+        .disabled(model == nil || model?.writing == true)
     }
 }
 

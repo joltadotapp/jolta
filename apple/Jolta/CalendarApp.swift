@@ -99,7 +99,7 @@ extension AppModel {
             if calendar.hasNoCalendars, !UserDefaults.standard.bool(forKey: Self.key("CalendarIntroDone")) { showsCalendarIntro = true }
         } else {
             calendar.closeDetail()
-            if compose == nil { requestListFocus() }
+            if !writing { requestListFocus() }
         }
     }
 
@@ -189,7 +189,7 @@ extension AppModel {
         if event.modifierFlags.contains(.command) { return false }
         let command = CalendarCommand.forKey(event)
         if mode == .mail {
-            guard command == .dayPanel, palette == nil, !showsHelp, compose == nil else { return false }
+            guard command == .dayPanel, palette == nil, !showsHelp, !writing else { return false }
             showsDayPanel.toggle()
             return true
         }

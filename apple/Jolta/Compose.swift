@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Writing a message, in place of the reader. ⌘↩ sends (after the undo
-/// window), Esc closes and keeps a draft.
+/// window), Esc sets it aside as a draft while other mail is read.
 struct ComposeView: View {
     @Bindable var model: AppModel
     @State private var showCc = false
@@ -245,10 +245,22 @@ struct ComposeView: View {
                     .accessibilityIdentifier("compose-error")
             }
 
-            // The cursor starts where the user types next: To until it names
-            // someone, then the end of what they wrote, above the signature
-            // and any quote.
+            // The cursor starts where the user types next: where it was when
+            // the message was set aside, else To until it names someone, then
+            // the end of what they wrote, above the signature and any quote.
             RichTextEditor(text: draft.body, core: model.core, isMessageBody: true) { body in
+                switch model.takeResumePlace() {
+                case .field(let field):
+                    focus = field
+                    return
+                case .body(let range):
+                    body.window?.makeFirstResponder(body)
+                    let cursor = NSRange(location: min(range.location, body.string.utf16.count), length: 0)
+                    body.setSelectedRange(cursor)
+                    body.scrollRangeToVisible(cursor)
+                    return
+                case nil: break
+                }
                 guard let c = model.compose, !c.to.isEmpty else { focus = .to; return }
                 body.focus(after: model.core.written(body: c.body, accountId: c.accountId), core: model.core)
             }
@@ -265,18 +277,19 @@ struct ComposeView: View {
         }
         .onExitCommand {
             // Esc closes the shortcut sheet or Find a time, then the palette,
-            // then stops, undoes or closes AI writing, and only then closes
-            // the message.
+            // then stops, undoes or closes AI writing, and only then sets the
+            // message aside.
             if model.showsHelp { model.showsHelp = false; return }
             if model.findTime != nil { model.findTime = nil; return }
             if model.palette != nil { model.palette = nil; return }
-            guard let writer else { return model.closeCompose() }
+            guard let writer else { return model.setComposeAside() }
             switch writer.state {
             case .working: writer.stop()
             case .done: writer.undo(model: model); closeWriter()
             default: closeWriter()
             }
         }
+        .onChange(of: focus, initial: true) { _, field in model.composeFocus = field }
         .onDisappear { saveTask?.cancel() }
         .task(id: "\(model.accounts.map(\.id)) \(model.sendersRevision)") { senders = (try? model.core.senders()) ?? [] }
     }
