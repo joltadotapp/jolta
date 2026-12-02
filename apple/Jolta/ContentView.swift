@@ -1053,6 +1053,7 @@ struct ReaderColumn: View {
             if !model.isMultiSelection {
                 Rectangle().fill(Color(Theme.line)).frame(width: 1, height: 16).padding(.horizontal, 2)
                 ActionButton(icon: "arrowshape.turn.up.left", title: "Reply", key: "R", showsTitle: replyTitles) { model.reply(.reply) }
+                ActionButton(icon: "arrowshape.turn.up.left.2", title: "Reply All", key: "A", showsTitle: replyTitles) { model.reply(.replyAll) }
                 ActionButton(icon: "arrowshape.turn.up.right", title: "Forward", key: "F", showsTitle: replyTitles) { model.reply(.forward) }
             }
         }
