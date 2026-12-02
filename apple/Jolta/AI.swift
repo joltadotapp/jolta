@@ -84,8 +84,9 @@ final class ConversationSummary {
         if automatic && state == .done && !outdated { return }
         run += 1
         let run = run
+        // A restart while writing keeps the height the first run kept.
+        if !isWorking { replacedText = text }
         if !automatic || !text.isEmpty { state = .working(.starting) }
-        replacedText = text
         let listener = AIListener(
             phase: { [weak self] phase in
                 guard let self, self.run == run, self.task != nil else { return }

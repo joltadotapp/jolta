@@ -124,8 +124,8 @@ struct JoltaApp: App {
     }
 }
 
-/// ⌘N, the same as C in the list. Off while a message is being written,
-/// which it would replace.
+/// ⌘N: a new message, which files one set aside in Drafts first. Off
+/// while a message is being written, which it would replace.
 struct NewMessageButton: View {
     let model: AppModel?
     @Environment(\.openWindow) private var openWindow
