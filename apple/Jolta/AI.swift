@@ -70,6 +70,11 @@ final class ConversationSummary {
 
     var isWorking: Bool { if case .working = state { true } else { false } }
 
+    /// The core will write a summary: its place shows now, before the model starts.
+    func reserve() {
+        if state == .hidden { state = .working(.starting) }
+    }
+
     /// `automatic` runs only for long conversations, with summaries on, and
     /// stays out of sight until the model actually starts.
     func start(automatic: Bool, fresh: Bool = false, label: String) {
@@ -203,22 +208,44 @@ struct SummaryCard: View {
             }
             .font(.system(size: Theme.body))
         default:
-            if !summary.text.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("•").foregroundStyle(Color(Theme.text3))
-                            Text(line)
-                        }
-                    }
-                }
-                .font(.system(size: 13))
-                .lineSpacing(2)
-                .foregroundStyle(Color(summary.outdated ? Theme.text2 : Theme.text))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            if summary.isWorking {
+                // A summary being written keeps the height of four bullets,
+                // skeleton rows until text fills them, so the conversation
+                // below moves once, when the summary is done.
+                bullets(skeleton: true)
+                    .hidden()
+                    .overlay(alignment: .topLeading) { bullets(skeleton: false) }
+                    .clipped()
+            } else if !summary.text.isEmpty {
+                bullets(skeleton: false)
             }
         }
+    }
+
+    private static let rows = 4
+
+    private func bullets(skeleton: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if !skeleton {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•").foregroundStyle(Color(Theme.text3))
+                        Text(line)
+                    }
+                }
+            }
+            if summary.isWorking {
+                ForEach(skeleton ? 0..<Self.rows : min(lines.count, Self.rows)..<Self.rows, id: \.self) { row in
+                    SkeletonRow(row: row)
+                }
+            }
+        }
+        .font(.system(size: 13))
+        .lineSpacing(2)
+        .foregroundStyle(Color(summary.outdated ? Theme.text2 : Theme.text))
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Bullets without their dash, with inline Markdown (a stray **bold**)
@@ -228,7 +255,8 @@ struct SummaryCard: View {
         summary.text.split(separator: "\n").compactMap { raw in
             var line = raw.trimmingCharacters(in: .whitespaces)
             for prefix in ["- ", "* ", "• "] where line.hasPrefix(prefix) { line.removeFirst(prefix.count) }
-            guard !line.isEmpty else { return nil }
+            // A bullet's dash streams in before its words.
+            guard !line.isEmpty, !["-", "*", "•"].contains(line) else { return nil }
             var text = (try? AttributedString(markdown: line)) ?? AttributedString(line)
             text.link = nil
             return text
@@ -242,6 +270,34 @@ struct SummaryCard: View {
         .buttonStyle(.plain)
         .foregroundStyle(Color(Theme.text3))
         .help(help)
+    }
+}
+
+/// A bullet still to be written: a bar one line high that pulses gently.
+private struct SkeletonRow: View {
+    let row: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dim = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("•").foregroundStyle(Color(Theme.text3))
+            Text(" ")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    GeometryReader { geo in
+                        Capsule()
+                            .fill(Color(Theme.text3).opacity(dim ? 0.12 : 0.22))
+                            .frame(width: geo.size.width * [0.92, 0.78, 0.86, 0.58][row % 4], height: 8)
+                            .frame(maxHeight: .infinity)
+                    }
+                }
+        }
+        .accessibilityHidden(true)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever().delay(Double(row) * 0.12)) { dim = true }
+        }
     }
 }
 

@@ -331,6 +331,17 @@ impl Core {
         })?)
     }
 
+    /// Whether opening the conversation will write a summary, so its place
+    /// shows with the conversation, before the model starts.
+    pub async fn summary_due(&self, thread_id: i64) -> Result<bool> {
+        let jolta = self.jolta.clone();
+        Ok(self
+            .runtime
+            .spawn(async move { tasks::summary_due(&jolta, ThreadId(thread_id), Origin::Opened).await })
+            .await
+            .map_err(|e| CoreError::Failed { message: e.to_string() })??)
+    }
+
     /// Summarises a conversation. `automatic` skips short ones and respects
     /// the automatic-summary setting; `fresh` ignores a saved summary.
     pub fn summarize(&self, thread_id: i64, automatic: bool, fresh: bool, listener: Arc<dyn AiListener>) -> Arc<AiTask> {

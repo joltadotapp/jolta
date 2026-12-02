@@ -202,10 +202,44 @@ pub enum SummaryOutcome {
     Cancelled,
 }
 
-/// Summarises a conversation, or brings its summary up to date. Unless the
-/// user asked, short conversations are skipped, and so is everything the
-/// settings don't allow for `origin` (`Settings::may_summarise`). `fresh`
-/// writes a new summary even when the saved one is current.
+/// What summarising a conversation comes to, decided before a model runs.
+enum Plan {
+    Skip(SummaryOutcome),
+    Write { settings: Settings, subject: String, messages: Vec<Message>, cached: Option<Summary>, newest: MessageId },
+}
+
+/// Unless the user asked, short conversations are skipped, and so is
+/// everything the settings don't allow for `origin` (`Settings::may_summarise`).
+/// `fresh` writes a new summary even when the saved one is current.
+async fn plan(jolta: &Jolta, thread: ThreadId, origin: Origin, fresh: bool) -> Result<Plan> {
+    let (settings, cached) = jolta.store.read_async(move |c| Ok((super::settings(c)?, cached_summary(c, thread)?))).await?;
+    let cached = cached.filter(|_| !fresh);
+    if settings.provider.is_none() {
+        return Ok(Plan::Skip(SummaryOutcome::NotSetUp));
+    }
+    if !settings.may_summarise(origin) {
+        return Ok(Plan::Skip(SummaryOutcome::NotNeeded));
+    }
+    let (subject, messages) = load(jolta, thread).await?;
+    let Some(newest) = messages.last().map(|m| m.meta.id) else { return Ok(Plan::Skip(SummaryOutcome::NotNeeded)) };
+    if let Some(c) = cached.as_ref().filter(|c| c.last_message == newest) {
+        return Ok(Plan::Skip(SummaryOutcome::Done(c.clone())));
+    }
+    let length: usize = messages.iter().map(|m| m.text.len()).sum();
+    if origin != Origin::Asked && cached.is_none() && messages.len() < 3 && length < WORTH_SUMMARISING {
+        return Ok(Plan::Skip(SummaryOutcome::NotNeeded));
+    }
+    Ok(Plan::Write { settings, subject, messages, cached, newest })
+}
+
+/// Whether summarising for `origin` would write a summary now, so the app
+/// can keep the summary's place before the model starts.
+pub async fn summary_due(jolta: &Jolta, thread: ThreadId, origin: Origin) -> Result<bool> {
+    Ok(matches!(plan(jolta, thread, origin, false).await?, Plan::Write { .. }))
+}
+
+/// Summarises a conversation, or brings its summary up to date, as `plan`
+/// decides.
 pub async fn summarise(
     jolta: &Jolta,
     ai: &Ai,
@@ -215,23 +249,10 @@ pub async fn summarise(
     cancel: &Cancel,
     on: &mut (dyn FnMut(Progress) + Send),
 ) -> Result<SummaryOutcome> {
-    let (settings, cached) = jolta.store.read_async(move |c| Ok((super::settings(c)?, cached_summary(c, thread)?))).await?;
-    let cached = cached.filter(|_| !fresh);
-    if settings.provider.is_none() {
-        return Ok(SummaryOutcome::NotSetUp);
-    }
-    if !settings.may_summarise(origin) {
-        return Ok(SummaryOutcome::NotNeeded);
-    }
-    let (subject, messages) = load(jolta, thread).await?;
-    let Some(newest) = messages.last().map(|m| m.meta.id) else { return Ok(SummaryOutcome::NotNeeded) };
-    if let Some(c) = cached.as_ref().filter(|c| c.last_message == newest) {
-        return Ok(SummaryOutcome::Done(c.clone()));
-    }
-    let length: usize = messages.iter().map(|m| m.text.len()).sum();
-    if origin != Origin::Asked && cached.is_none() && messages.len() < 3 && length < WORTH_SUMMARISING {
-        return Ok(SummaryOutcome::NotNeeded);
-    }
+    let (settings, subject, messages, cached, newest) = match plan(jolta, thread, origin, fresh).await? {
+        Plan::Skip(outcome) => return Ok(outcome),
+        Plan::Write { settings, subject, messages, cached, newest } => (settings, subject, messages, cached, newest),
+    };
     let budget = Ai::budget(&settings);
     let earlier = cached.as_ref().and_then(|c| messages.iter().position(|m| m.meta.id == c.last_message).map(|i| (c, i)));
     let request = match earlier {

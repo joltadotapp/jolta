@@ -1675,6 +1675,11 @@ extension AppModel {
         self.summary = summary
         guard ai.provider != nil else { return }
         summaryTask = Task {
+            // Usually answered before the conversation renders, so the
+            // summary's place shows with it.
+            if summary.state == .hidden, (try? await core.summaryDue(threadId: threadID)) == true, self.summary === summary {
+                summary.reserve()
+            }
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, self.summary === summary else { return }
             summary.start(automatic: true, label: ai.label)
