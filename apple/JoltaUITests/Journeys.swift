@@ -681,6 +681,14 @@ final class Journeys: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(resume.waitForNonExistence(timeout: 5), "Esc in the list saves it to Drafts")
         XCTAssertTrue(text(app, "Saved to Drafts").waitForExistence(timeout: 2), "and says so")
+
+        app.typeKey("c", modifierFlags: [])
+        XCTAssertTrue(to.waitForExistence(timeout: 5), "c opens a new message")
+        app.typeText("bo@test.invalid")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(resume.waitForExistence(timeout: 5), "Esc sets it aside")
+        app.typeKey("n", modifierFlags: .command)
+        XCTAssertTrue(waitUntil { to.exists && (to.value as? String) != "bo@test.invalid" }, "⌘N starts a fresh message instead of resuming")
     }
 
     /// Images the user loaded in a conversation stay loaded when they come
