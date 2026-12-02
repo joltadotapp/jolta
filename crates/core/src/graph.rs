@@ -705,6 +705,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Outlook can save a message in Sent Items and then replace it, under
+    /// the same id, with the version it sends: found on 2026-12-02, when a
+    /// reply showed only the half-written text Outlook had saved first.
+    #[test]
+    fn a_message_outlook_replaces_downloads_again() {
+        let dir = std::env::temp_dir().join(format!("jolta-graph-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = store::Store::open(&dir.join("jolta.sqlite")).unwrap();
+        store
+            .write(|tx| {
+                Ok(tx.execute_batch(
+                    "INSERT INTO account (id, kind, address, username, secret_ref, created) VALUES (1, 'graph', 'a@x', 'a@x', 'r', 0);
+                     INSERT INTO mailbox (id, account_id, remote_id, name, role) VALUES (1, 1, 'se', 'Sent Items', 'sent');",
+                )?)
+            })
+            .unwrap();
+        let first = json!({"id": "msg", "subject": "Plan", "receivedDateTime": "2026-12-01T16:25:19Z", "isRead": true, "bodyPreview": "A first half"});
+        store.write(|tx| apply_delta(tx, AccountId(1), MailboxId(1), &[first.clone()])).unwrap();
+        store.write(|tx| Ok(tx.execute("UPDATE message SET blob = 'old', snippet = 'A first half'", [])?)).unwrap();
+        let state = |c: &rusqlite::Connection| -> rusqlite::Result<(i64, Option<String>, String)> {
+            c.query_row("SELECT date, blob, snippet FROM message", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        };
+
+        // Marking it read or flagged keeps what was downloaded.
+        let flagged = json!({"id": "msg", "subject": "Plan", "receivedDateTime": "2026-12-01T16:25:19Z", "isRead": true, "flag": {"flagStatus": "flagged"}, "bodyPreview": "A first half"});
+        store.write(|tx| apply_delta(tx, AccountId(1), MailboxId(1), &[flagged])).unwrap();
+        assert_eq!(store.read(|c| Ok(state(c)?)).unwrap().1.as_deref(), Some("old"));
+
+        // The version Outlook sends comes with a new time: its body is fetched again.
+        let sent = json!({"id": "msg", "subject": "Plan", "receivedDateTime": "2026-12-01T16:27:39Z", "isRead": true, "bodyPreview": "The whole text"});
+        store.write(|tx| apply_delta(tx, AccountId(1), MailboxId(1), &[sent])).unwrap();
+        let (date, blob, snippet) = store.read(|c| Ok(state(c)?)).unwrap();
+        assert_eq!((date, blob, snippet.as_str()), (parse_time("2026-12-01T16:27:39Z").unwrap(), None, "The whole text"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Graph's answers by URL; a URL it was not given is a link Graph forgot.
     struct Pages(HashMap<String, Value>, std::sync::Mutex<Vec<String>>);
 
