@@ -515,6 +515,8 @@ fn sanitizer_for(message: Option<(i64, Arc<AtomicU32>)>) -> ammonia::Builder<'st
         .url_relative(ammonia::UrlRelative::Deny)
         .link_rel(Some("noopener noreferrer"))
         .strip_comments(true)
+        // A page title names a browser tab; ammonia would keep its words as text.
+        .add_clean_content_tags(["title"])
         .attribute_filter(move |element, attribute, value| match (element, attribute) {
             (_, "style") => {
                 let filtered = filter_declarations(value);
