@@ -744,6 +744,18 @@ mod tests {
         store.write(|tx| apply_delta(tx, AccountId(1), MailboxId(1), &[flagged])).unwrap();
         assert_eq!(store.read(|c| Ok(state(c)?)).unwrap().1.as_deref(), Some("old"));
 
+        // A change that comes without a time keeps the date and the download.
+        let read = json!({"id": "msg", "isRead": true});
+        store.write(|tx| apply_delta(tx, AccountId(1), MailboxId(1), &[read])).unwrap();
+        let (date, blob, _) = store.read(|c| Ok(state(c)?)).unwrap();
+        assert_eq!((date, blob.as_deref()), (parse_time("2026-12-01T16:25:19Z").unwrap(), Some("old")));
+
+        // A date lost to 0 earlier comes back without a new download.
+        store.write(|tx| Ok(tx.execute("UPDATE message SET date = 0", [])?)).unwrap();
+        store.write(|tx| apply_delta(tx, AccountId(1), MailboxId(1), &[first.clone()])).unwrap();
+        let (date, blob, _) = store.read(|c| Ok(state(c)?)).unwrap();
+        assert_eq!((date, blob.as_deref()), (parse_time("2026-12-01T16:25:19Z").unwrap(), Some("old")));
+
         // The version Outlook sends comes with a new time: its body is fetched again.
         let sent = json!({"id": "msg", "subject": "Plan", "receivedDateTime": "2026-12-01T16:27:39Z", "isRead": true, "bodyPreview": "The whole text"});
         store.write(|tx| apply_delta(tx, AccountId(1), MailboxId(1), &[sent])).unwrap();
