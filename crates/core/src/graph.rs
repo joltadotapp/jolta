@@ -596,12 +596,17 @@ fn apply_delta(tx: &rusqlite::Connection, account_id: AccountId, mailbox_id: Mai
             store::Inserted::Existing(id) => {
                 // Outlook can replace a saved message under the same id with
                 // the version it sends, with a new time: download it again.
-                let replaced = tx.execute(
-                    "UPDATE message SET date = ?2, snippet = ?3, blob = NULL WHERE id = ?1 AND date != ?2 AND blob IS NOT NULL",
-                    rusqlite::params![id, message.date, mime::snippet(item["bodyPreview"].as_str().unwrap_or_default())],
-                )?;
-                if replaced > 0 {
-                    tx.execute("DELETE FROM message_fts WHERE rowid = ?1", [id])?;
+                // A change such as marking it read comes without a time. A
+                // stored date of 0 is one 0.7.10 lost that way: only restore it.
+                if message.date != 0 {
+                    tx.execute("UPDATE message SET date = ?2 WHERE id = ?1 AND date = 0", rusqlite::params![id, message.date])?;
+                    let replaced = tx.execute(
+                        "UPDATE message SET date = ?2, snippet = ?3, blob = NULL WHERE id = ?1 AND date != ?2 AND blob IS NOT NULL",
+                        rusqlite::params![id, message.date, mime::snippet(item["bodyPreview"].as_str().unwrap_or_default())],
+                    )?;
+                    if replaced > 0 {
+                        tx.execute("DELETE FROM message_fts WHERE rowid = ?1", [id])?;
+                    }
                 }
                 c += 1;
             }
