@@ -165,6 +165,9 @@ m.append("INBOX", "", None, raw.encode())'
 	if [ "$t" = testCenteredLayoutKeepsItsWidth ]; then
 		"$JOLTA" --data-dir "$dir" import me@test.invalid inbox "$FIXTURES/19-centered-layout.eml" >/dev/null
 	fi
+	if [ "$t" = testHoveringLinkPreviewsUrl ]; then
+		"$JOLTA" --data-dir "$dir" import me@test.invalid inbox "$FIXTURES/20-links.eml" >/dev/null
+	fi
 	if [ "$t" = testReplyAllFromTheToolbar ]; then
 		"$JOLTA" --data-dir "$dir" import me@test.invalid inbox "$FIXTURES/10-planning.eml" >/dev/null
 	fi

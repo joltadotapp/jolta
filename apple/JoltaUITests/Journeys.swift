@@ -2444,6 +2444,40 @@ final class Journeys: XCTestCase {
                        "a copy pasted in the editor keeps its font and stays italic")
     }
 
+    /// Hovering a link in the reader shows its real destination at the foot of
+    /// the reader, keeps punycode visible for lookalike domains, and hides
+    /// again once the pointer moves off links.
+    func testHoveringLinkPreviewsUrl() throws {
+        let app = try launch()
+        text(app, "Check your account links").click()
+        app.typeKey(.return, modifierFlags: [])
+        let reader = app.webViews.firstMatch
+        let plain = reader.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Plain text line", "Plain text line")).firstMatch
+        XCTAssertTrue(plain.waitForExistence(timeout: 15), "the reader shows the message")
+        let link = { (label: String) in reader.links.matching(NSPredicate(format: "title BEGINSWITH %@ OR label BEGINSWITH %@", label, label)).firstMatch }
+        let preview = app.descendants(matching: .any).matching(identifier: "reader-link-preview").firstMatch
+        func shown() -> String { [preview.value as? String ?? "", preview.label, preview.title].joined(separator: " ") }
+
+        let verify = link("Verify your account")
+        XCTAssertTrue(verify.waitForExistence(timeout: 5))
+        verify.hover()
+        XCTAssertTrue(preview.waitForExistence(timeout: 5), "hovering a link shows its destination")
+        XCTAssertTrue(waitUntil { shown().contains("https://login.check-security.invalid/verify?id=42") }, "shows the real URL: \(shown())")
+
+        let idn = link("Sign in to Apple")
+        XCTAssertTrue(idn.waitForExistence(timeout: 5))
+        idn.hover()
+        XCTAssertTrue(waitUntil { shown().contains("xn--pple-43d.invalid/signin") }, "keeps punycode visible: \(shown())")
+
+        let mail = link("Email support")
+        XCTAssertTrue(mail.waitForExistence(timeout: 5))
+        mail.hover()
+        XCTAssertTrue(waitUntil { shown().contains("mailto:support@shop.invalid?subject=Help") }, "shows mailto links: \(shown())")
+
+        plain.hover()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5), "moving off a link hides the preview")
+    }
+
     /// The bodies of the drafts saved in this test's data folder.
     private func draftBodies(_ app: XCUIApplication, _ test: String = #function) -> [String] {
         let home = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory()

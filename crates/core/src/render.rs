@@ -1076,6 +1076,18 @@ input[value^="a"] { background: url(http://evil.test/5) }
         assert!(out.html.contains("Your invoice is ready."));
     }
 
+    /// Untrusted mail HTML can't attach a `title` tooltip to a link or its
+    /// children, so a sender can't display a fake URL on hover.
+    #[test]
+    fn email_links_keep_no_title_tooltip() {
+        let raw = "Subject: t\r\nContent-Type: text/html\r\n\r\n\
+            <p><a href=\"https://evil.invalid/login\" title=\"https://bank.invalid\">\
+            <span title=\"https://bank.invalid\">Sign in</span></a></p>\r\n";
+        let out = render_thread(&[view(raw.as_bytes())], "");
+        assert!(out.html.contains("href=\"https://evil.invalid/login\""), "{}", out.html);
+        assert!(!out.html.contains("https://bank.invalid"), "{}", out.html);
+    }
+
     fn view(raw: &[u8]) -> MessageView<'_> {
         MessageView { id: 1, from: "a", to: "b", date: "today", snippet: "", raw, open: true, vip: false, protection: &Protection::None, cards: &[] }
     }

@@ -1,0 +1,14 @@
+From: Security Alert <alert@shop.invalid>
+To: me@test.invalid
+Subject: Check your account links
+Date: Thu, 05 Nov 2026 09:00:00 +0100
+Message-ID: <ui-20@test.invalid>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Plain text line above the links.</p>
+<p><a href="https://login.check-security.invalid/verify?id=42" title="https://bank.invalid">Verify your account</a></p>
+<p><a href="https://&#x0430;pple.invalid/signin">Sign in to Apple</a></p>
+<p><a href="mailto:support@shop.invalid?subject=Help">Email support</a></p>
+</body></html>
