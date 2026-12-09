@@ -50,7 +50,33 @@ public sealed partial class ComposeView : UserControl
     private readonly Dictionary<string, string> _attachmentSizes = new(StringComparer.OrdinalIgnoreCase);
     private int _sizeLookupSeq;
 
+    private enum ResumeField
+    {
+        None,
+        To,
+        Cc,
+        Bcc,
+        Subject,
+        Body,
+    }
+
+    private ResumeField _resumeField = ResumeField.None;
+    private int _resumeBodyStart;
+
     public bool IsOpen => _draft is not null && Visibility == Visibility.Visible;
+    public bool HasDraft => _draft is not null;
+    public bool IsAside => _draft is not null && Visibility != Visibility.Visible;
+    public string DraftSubjectDisplay
+    {
+        get
+        {
+            var s = SubjectBox?.Text?.Trim();
+            if (string.IsNullOrEmpty(s)) s = _draft?.Subject?.Trim();
+            return string.IsNullOrEmpty(s) ? "New message" : s;
+        }
+    }
+
+    public event Action? AsideChanged;
 
     private bool IsBodyFocused => BodyRichEditBox.FocusState != FocusState.Unfocused;
 
@@ -156,9 +182,11 @@ public sealed partial class ComposeView : UserControl
         }
 
         Visibility = Visibility.Visible;
+        _resumeField = ResumeField.None;
         _appliedThemeId = t.Id;
         ApplyTheme();
         RefreshFormatToolbarState();
+        AsideChanged?.Invoke();
 
         // Warm recipient index in the background so the first keystroke is instant.
         var core = _model.Core;
@@ -201,6 +229,107 @@ public sealed partial class ComposeView : UserControl
             _model.ShowToast(ex.Message);
         }
     }
+
+    public async Task StartReplyMessageAsync(ReplyMode mode, long messageId)
+    {
+        if (_model is null) return;
+        try
+        {
+            var data = await _model.Core.ReplyMessageCompose(messageId, mode, _model.UtcOffsetSeconds);
+            Open(data);
+        }
+        catch (Exception ex)
+        {
+            _model.ShowToast(ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Minimizes the active message into the set-aside bar so the user can read or copy
+    /// from other conversations and return to the exact cursor position with C or Resume.
+    /// </summary>
+    public void SetAside()
+    {
+        if (_model is null || _draft is null || !IsOpen) return;
+
+        // Remember which field (and body caret offset) had focus so Resume restores it.
+        if (ToChipInput.HasInputFocus) _resumeField = ResumeField.To;
+        else if (CcChipInput.HasInputFocus) _resumeField = ResumeField.Cc;
+        else if (BccChipInput.HasInputFocus) _resumeField = ResumeField.Bcc;
+        else if (SubjectBox.FocusState != FocusState.Unfocused) _resumeField = ResumeField.Subject;
+        else if (IsBodyFocused)
+        {
+            _resumeField = ResumeField.Body;
+            _resumeBodyStart = BodyRichEditBox.Document.Selection.StartPosition;
+        }
+        else
+        {
+            _resumeField = ResumeField.None;
+        }
+
+        _autosaveTimer?.Stop();
+        HideAllSuggestions();
+        CommitAllPendingRecipients();
+        SyncFieldsToDraft();
+        if (!ComposeHelpers.IsEmpty(_draft))
+        {
+            SaveDraftNow(showStatus: false);
+        }
+
+        Visibility = Visibility.Collapsed;
+        AsideChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Brings a set-aside draft back into the compose pane and restores focus/cursor.
+    /// </summary>
+    public void Resume()
+    {
+        if (_model is null || _draft is null) return;
+
+        Visibility = Visibility.Visible;
+        ApplyTheme();
+        RefreshFormatToolbarState();
+        AsideChanged?.Invoke();
+
+        var field = _resumeField;
+        int bodyPos = _resumeBodyStart;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            switch (field)
+            {
+                case ResumeField.To:
+                    ToChipInput.FocusInput();
+                    break;
+                case ResumeField.Cc:
+                    _showCcBcc = true;
+                    UpdateCcBccVisibility();
+                    CcChipInput.FocusInput();
+                    break;
+                case ResumeField.Bcc:
+                    _showCcBcc = true;
+                    UpdateCcBccVisibility();
+                    BccChipInput.FocusInput();
+                    break;
+                case ResumeField.Subject:
+                    SubjectBox.Focus(FocusState.Programmatic);
+                    SubjectBox.SelectionStart = SubjectBox.Text.Length;
+                    break;
+                case ResumeField.Body:
+                    BodyRichEditBox.Focus(FocusState.Programmatic);
+                    BodyRichEditBox.Document.Selection.SetRange(bodyPos, bodyPos);
+                    break;
+                default:
+                    if (_draft is not null) FocusInitialField(_draft);
+                    break;
+            }
+        });
+    }
+
+    /// <summary>
+    /// Discards the active or set-aside draft with undo support.
+    /// </summary>
+    public void DiscardActiveOrAside() => DiscardCurrentDraft();
 
     public async Task OpenDraftForThreadAsync(long threadId)
     {
@@ -400,6 +529,7 @@ public sealed partial class ComposeView : UserControl
 
                 // Allow global app shortcuts through to KeyRouter when not handled by body editor.
                 case VirtualKey.K when !shift:
+                case VirtualKey.N when !shift:
                 case VirtualKey.S when shift:
                 case VirtualKey.T when shift:
                     return false;
@@ -417,7 +547,7 @@ public sealed partial class ComposeView : UserControl
                 return true;
             }
             e.Handled = true;
-            CloseAndSave();
+            SetAside();
             return true;
         }
 
@@ -814,7 +944,9 @@ public sealed partial class ComposeView : UserControl
         _remindAt = null;
         _remindLabel = null;
         HideError();
+        _resumeField = ResumeField.None;
         Visibility = Visibility.Collapsed;
+        AsideChanged?.Invoke();
         _onClosed?.Invoke();
     }
 

@@ -535,6 +535,23 @@ public sealed partial class SettingsWindow : Window
             [MakeSettingRow("Mark as read", "How long a conversation stays open before it counts as read.", markReadCombo)],
             footer: "Replying to or forwarding a conversation always marks it read."));
 
+        // 2b. Writing (Default reply)
+        var defaultReplyCombo = MakeComboBox(
+        [
+            ("Reply to sender", DefaultReplyMode.Reply),
+            ("Reply to all", DefaultReplyMode.ReplyAll),
+        ], _model.DefaultReplyMode, mode =>
+        {
+            _model.DefaultReplyMode = mode;
+        });
+
+        PageContainer.Children.Add(MakeSection(
+            "Writing",
+            [MakeSettingRow(
+                "Default reply",
+                "What R, the toolbar Reply button, and notification replies do. Press Shift+R for the other mode.",
+                defaultReplyCombo)]));
+
         // 3. Split-inbox Sections
         var addSectionBtn = MakeSmallButton("Add Section", () =>
         {

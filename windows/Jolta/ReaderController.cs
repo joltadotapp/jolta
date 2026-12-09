@@ -13,6 +13,69 @@ using Windows.Storage.Streams;
 namespace Jolta;
 
 /// <summary>
+/// A hovered external link split so the real destination host (including punycode)
+/// stands out even when userinfo, a long subdomain, or a long query tries to hide it.
+/// </summary>
+public sealed record ReaderLinkPreview(string Url, string Prefix, string Host, string Suffix)
+{
+    public static ReaderLinkPreview? TryCreate(string? rawUri)
+    {
+        if (string.IsNullOrWhiteSpace(rawUri)) return null;
+        if (!Uri.TryCreate(rawUri.Trim(), UriKind.Absolute, out var parsed)) return null;
+
+        string scheme = parsed.Scheme.ToLowerInvariant();
+        if (scheme is not ("http" or "https" or "mailto")) return null;
+
+        // Use ASCII/punycode authority representation so homograph IDNs stay visibly xn--...
+        string raw = parsed.AbsoluteUri;
+        if (scheme == "mailto")
+        {
+            const string mailtoPrefix = "mailto:";
+            string rest = raw.Length >= mailtoPrefix.Length ? raw[mailtoPrefix.Length..] : "";
+            int q = rest.IndexOf('?');
+            if (q >= 0)
+            {
+                return new ReaderLinkPreview(raw, mailtoPrefix, rest[..q], rest[q..]);
+            }
+            return new ReaderLinkPreview(raw, mailtoPrefix, rest, "");
+        }
+
+        int schemeSep = raw.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSep >= 0)
+        {
+            int authorityStart = schemeSep + 3;
+            int authorityEnd = raw.IndexOfAny(['/', '?', '#'], authorityStart);
+            if (authorityEnd < 0) authorityEnd = raw.Length;
+
+            int atIdx = raw.LastIndexOf('@', authorityEnd - 1, authorityEnd - authorityStart);
+            int hostStart = atIdx >= 0 ? atIdx + 1 : authorityStart;
+            int hostEnd;
+            if (hostStart < authorityEnd && raw[hostStart] == '[')
+            {
+                int close = raw.IndexOf(']', hostStart, authorityEnd - hostStart);
+                hostEnd = close >= 0 ? close + 1 : authorityEnd;
+            }
+            else
+            {
+                int colon = raw.IndexOf(':', hostStart, authorityEnd - hostStart);
+                hostEnd = colon >= 0 ? colon : authorityEnd;
+            }
+
+            if (hostStart < hostEnd)
+            {
+                return new ReaderLinkPreview(
+                    raw,
+                    raw[..hostStart],
+                    raw[hostStart..hostEnd],
+                    raw[hostEnd..]);
+            }
+        }
+
+        return new ReaderLinkPreview(raw, "", raw, "");
+    }
+}
+
+/// <summary>
 /// One reused, locked-down WebView2 for rendering sanitized message bodies.
 /// Independent defense-in-depth layers on top of the Rust core sanitizer:
 /// - Isolated ephemeral user data folder + InPrivate profile
@@ -106,8 +169,10 @@ public sealed class ReaderController
     public event Action<long, uint>? AttachmentClicked;
     public event Action<long>? SaveAllAttachmentsClicked;
     public event Action<long, string>? RsvpClicked;
+    public event Action<long, ReplyMode>? ReplyMessageClicked;
     public event Action<string>? JoinMeetingClicked;
     public event Action<string>? ExternalLinkClicked;
+    public event Action<ReaderLinkPreview?>? HoveredLinkChanged;
 
     public ReaderController(WebView2 webView, Core core, GraphiteTheme theme)
     {
@@ -180,6 +245,7 @@ public sealed class ReaderController
         core.NewWindowRequested += OnNewWindowRequested;
         core.NavigationCompleted += OnNavigationCompleted;
         core.ContextMenuRequested += OnContextMenuRequested;
+        core.StatusBarTextChanged += OnStatusBarTextChanged;
 
         _initialized = true;
 
@@ -206,6 +272,7 @@ public sealed class ReaderController
         _allowedRemoteImages = allowedRemoteImages is not null ? new HashSet<long>(allowedRemoteImages) : new HashSet<long>();
         _lastHtml = html;
         long generation = ++_generation;
+        HoveredLinkChanged?.Invoke(null);
 
         await EnsureInitializedAsync();
 
@@ -891,10 +958,17 @@ public sealed class ReaderController
         });
     }
 
+    private void OnStatusBarTextChanged(CoreWebView2 sender, object args)
+    {
+        HoveredLinkChanged?.Invoke(ReaderLinkPreview.TryCreate(sender.StatusBarText));
+    }
+
     private static string BuildRemoteImageCss(HashSet<long> allowed)
     {
         var exclusions = string.Concat(allowed.OrderBy(id => id).Select(id => $":not([src^=\"x-remote:{id}/\"])"));
-        return $"body:not(#jolta-a):not(#jolta-b) .jolta-body img[src^=\"x-remote:\"]{exclusions} {{ display: none !important; }}";
+        var blocked = $"body:not(#jolta-a):not(#jolta-b) .jolta-body img[src^=\"x-remote:\"]{exclusions}";
+        var sized = $"body:not(#jolta-a):not(#jolta-b) .jolta-body.jolta-wide img[src^=\"x-remote:\"]:is([width], [style*=\"width\"]){exclusions}";
+        return $"{blocked} {{ display: none !important; }} {sized} {{ display: block !important; visibility: hidden !important; height: 0 !important; }}";
     }
 
     private void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
@@ -954,6 +1028,27 @@ public sealed class ReaderController
             if (parts.Length == 2 && long.TryParse(parts[0], out long msgId))
             {
                 RsvpClicked?.Invoke(msgId, parts[1]);
+            }
+            return;
+        }
+
+        if (uri.StartsWith("x-reply:", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = uri["x-reply:".Length..];
+            var parts = rest.Split('/');
+            if (parts.Length == 2 && long.TryParse(parts[0], out long msgId))
+            {
+                ReplyMode? mode = parts[1].ToLowerInvariant() switch
+                {
+                    "reply" => ReplyMode.Reply,
+                    "reply-all" => ReplyMode.ReplyAll,
+                    "forward" => ReplyMode.Forward,
+                    _ => null,
+                };
+                if (mode is { } m)
+                {
+                    ReplyMessageClicked?.Invoke(msgId, m);
+                }
             }
             return;
         }

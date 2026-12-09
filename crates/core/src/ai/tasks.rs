@@ -593,7 +593,8 @@ Tuesday works.\r\n\r\n\r\n\r\nSee you then.\r\n-- \r\nAnn\r\nCEO\r\n";
             })
             .unwrap();
         assert!(!due(&jolta, thread).await, "automatic summaries off");
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(jolta);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A sender's text can steer the model into writing a link; the reader

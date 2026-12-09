@@ -10,9 +10,11 @@ using Jolta.Settings;
 using Jolta.State;
 using JoltaFFI;
 using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
@@ -79,6 +81,7 @@ public sealed partial class MainWindow : Window
 
         Model = new AppModel(DispatcherQueue, ThemeStore, opts);
         Model.MarkReadMode = _prefs.MarkReadMode;
+        Model.DefaultReplyMode = _prefs.DefaultReplyMode;
         if (_prefs.SidebarCollapsed) Model.ToggleSidebar();
         RestoreSavedSortForCurrentSource();
         RecordTiming($"core_open_ms={Model.CoreOpenMs:F2}");
@@ -200,7 +203,7 @@ public sealed partial class MainWindow : Window
             {
                 _tray?.ShowWindow();
                 SetCalendarMode(false);
-                OpenReplyCompose(ReplyMode.Reply, threadId);
+                OpenReplyCompose(Model.PrimaryReplyMode, threadId);
             };
             _notifier.Start(subscribeToModelEvents: true);
 
@@ -262,6 +265,12 @@ public sealed partial class MainWindow : Window
             ApplyResponsiveLayout(RootGrid.ActualWidth > 0 ? RootGrid.ActualWidth : _prefs.WindowWidth);
             PersistPrefs();
         };
+        Model.PrefsChanged += () =>
+        {
+            RefreshReaderReplyButtons();
+            PersistPrefs();
+        };
+        ComposeControl.AsideChanged += RefreshDraftAsideBar;
 
         Model.PaletteRequested += OpenPalette;
         Model.SettingsRequested += OpenSettingsWindow;
@@ -313,8 +322,10 @@ public sealed partial class MainWindow : Window
         _reader.AttachmentClicked += (msgId, idx) => _ = Model.OpenAttachmentAsync(msgId, idx);
         _reader.SaveAllAttachmentsClicked += msgId => _ = Model.SaveAttachmentsAsync(msgId, WindowNative.GetWindowHandle(this));
         _reader.RsvpClicked += (msgId, action) => RsvpPopoverControl.HandleRsvpAction(msgId, action);
+        _reader.ReplyMessageClicked += (msgId, mode) => OpenReplyMessageCompose(mode, msgId);
         _reader.ExternalLinkClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
         _reader.JoinMeetingClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
+        _reader.HoveredLinkChanged += UpdateLinkPreview;
     }
 
     private IReadOnlyList<(string Label, Action Handler)> BuildReaderExtraMenuItems()
@@ -675,6 +686,20 @@ public sealed partial class MainWindow : Window
         UpdateWorkspaceVisibility();
     }
 
+    private void ResumeAsideCompose()
+    {
+        if (!ComposeControl.IsAside)
+        {
+            StartNewCompose();
+            return;
+        }
+        SetCalendarMode(false);
+        ReaderContentHost.Visibility = Visibility.Collapsed;
+        ComposeControl.Resume();
+        ApplyResponsiveLayout(RootGrid.ActualWidth);
+        UpdateWorkspaceVisibility();
+    }
+
     private void OpenComposeWithData(ComposeData data)
     {
         SetCalendarMode(false);
@@ -697,9 +722,80 @@ public sealed partial class MainWindow : Window
         UpdateWorkspaceVisibility();
     }
 
+    private async void OpenReplyMessageCompose(ReplyMode mode, long messageId)
+    {
+        SetCalendarMode(false);
+        ReaderContentHost.Visibility = Visibility.Collapsed;
+        ComposeControl.Visibility = Visibility.Visible;
+        await ComposeControl.StartReplyMessageAsync(mode, messageId);
+        ApplyResponsiveLayout(RootGrid.ActualWidth);
+        UpdateWorkspaceVisibility();
+    }
+
+    private void RefreshDraftAsideBar()
+    {
+        bool aside = ComposeControl.IsAside;
+        if (aside)
+        {
+            DraftAsideSubjectText.Text = ComposeControl.DraftSubjectDisplay;
+            DraftAsideBar.Visibility = Visibility.Visible;
+            if (ReaderContentHost.Visibility != Visibility.Visible)
+            {
+                ReaderContentHost.Visibility = Visibility.Visible;
+                ApplyResponsiveLayout(RootGrid.ActualWidth);
+                UpdateWorkspaceVisibility();
+                ThreadListView.Focus(FocusState.Programmatic);
+            }
+        }
+        else
+        {
+            DraftAsideBar.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RefreshReaderReplyButtons()
+    {
+        bool defaultAll = Model.DefaultReplyMode == DefaultReplyMode.ReplyAll;
+        ReaderReplyButton.Content = defaultAll ? "Reply All (R)" : "Reply (R)";
+        ToolTipService.SetToolTip(
+            ReaderReplyButton,
+            defaultAll ? "Reply to all (R) · Shift+R for sender only" : "Reply to sender (R) · Shift+R for Reply All");
+    }
+
+    private void UpdateLinkPreview(ReaderLinkPreview? preview)
+    {
+        if (preview is null || ComposeControl.IsOpen || _calendarMode)
+        {
+            LinkPreviewBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var t = ThemeStore.Active;
+        LinkPreviewText.Inlines.Clear();
+        if (!string.IsNullOrEmpty(preview.Prefix))
+        {
+            LinkPreviewText.Inlines.Add(new Run { Text = preview.Prefix, Foreground = t.Text3Brush });
+        }
+        if (!string.IsNullOrEmpty(preview.Host))
+        {
+            LinkPreviewText.Inlines.Add(new Run
+            {
+                Text = preview.Host,
+                Foreground = t.TextBrush,
+                FontWeight = FontWeights.SemiBold,
+            });
+        }
+        if (!string.IsNullOrEmpty(preview.Suffix))
+        {
+            LinkPreviewText.Inlines.Add(new Run { Text = preview.Suffix, Foreground = t.Text3Brush });
+        }
+        LinkPreviewBar.Visibility = Visibility.Visible;
+    }
+
     private void OnComposeClosed()
     {
         ComposeControl.Visibility = Visibility.Collapsed;
+        DraftAsideBar.Visibility = Visibility.Collapsed;
         ReaderContentHost.Visibility = Visibility.Visible;
         ApplyResponsiveLayout(RootGrid.ActualWidth);
         UpdateWorkspaceVisibility();
@@ -764,6 +860,7 @@ public sealed partial class MainWindow : Window
             _prefs.LightPaletteId = ThemeStore.LightPalette.Id;
             _prefs.TextSize = ThemeStore.TextSize;
             _prefs.MarkReadMode = Model.MarkReadMode;
+            _prefs.DefaultReplyMode = Model.DefaultReplyMode;
             _prefs.SidebarCollapsed = Model.SidebarCollapsed;
             _prefs.ShowsDayPanel = _showsDayPanel;
             _prefs.ListWidth = _preferredListWidth;
@@ -875,6 +972,23 @@ public sealed partial class MainWindow : Window
         UnsubscribeButton.Background = t.RaiseBrush;
         UnsubscribeButton.BorderBrush = t.LineBrush;
         UnsubscribeButton.Foreground = t.Text2Brush;
+        foreach (var btn in new[] { ReaderReplyButton, ReaderForwardButton, DraftAsideResumeButton })
+        {
+            btn.Background = t.RaiseBrush;
+            btn.BorderBrush = t.LineBrush;
+            btn.Foreground = t.TextBrush;
+        }
+        RefreshReaderReplyButtons();
+
+        LinkPreviewBar.Background = t.RaiseBrush;
+        LinkPreviewBar.BorderBrush = t.LineBrush;
+
+        DraftAsideBar.Background = t.ReaderBrush;
+        DraftAsideBar.BorderBrush = t.Line2Brush;
+        DraftAsideIcon.Foreground = t.Text3Brush;
+        DraftAsideSubjectText.Foreground = t.Text2Brush;
+        DraftAsideDiscardButton.Background = t.TransparentBrush;
+        DraftAsideDiscardButton.Foreground = t.Text3Brush;
 
         RemoteImagesText.Foreground = t.Text2Brush;
         LoadImagesButton.Background = t.RaiseBrush;
@@ -1778,10 +1892,10 @@ public sealed partial class MainWindow : Window
         ReaderEmptyState.Visibility = Visibility.Collapsed;
         ReaderWebView.Visibility = Visibility.Visible;
 
-        bool showSub = view.MessageCount > 1 || view.MailingList;
-        ReaderSubMetaRow.Visibility = showSub ? Visibility.Visible : Visibility.Collapsed;
+        ReaderSubMetaRow.Visibility = Visibility.Visible;
         ReaderMsgCountText.Text = view.MessageCount > 1 ? $"{view.MessageCount} messages" : "";
         UnsubscribeButton.Visibility = view.MailingList ? Visibility.Visible : Visibility.Collapsed;
+        RefreshReaderReplyButtons();
 
         uint blockedCount = Model.BlockedRemoteImageCount(view);
         if (blockedCount > 0)
@@ -1996,10 +2110,17 @@ public sealed partial class MainWindow : Window
                 Model.Undo();
                 break;
             case MailCommand.Compose:
+                if (ComposeControl.IsAside) ResumeAsideCompose();
+                else StartNewCompose();
+                break;
+            case MailCommand.NewMessage:
                 StartNewCompose();
                 break;
             case MailCommand.Reply:
-                OpenReplyCompose(ReplyMode.Reply);
+                OpenReplyCompose(Model.PrimaryReplyMode);
+                break;
+            case MailCommand.AlternateReply:
+                OpenReplyCompose(Model.AlternateReplyMode);
                 break;
             case MailCommand.ReplyAll:
                 OpenReplyCompose(ReplyMode.ReplyAll);
@@ -2154,6 +2275,11 @@ public sealed partial class MainWindow : Window
             _readerUpInSingleColumn = false;
             ApplyResponsiveLayout(RootGrid.ActualWidth);
             ThreadListView.Focus(FocusState.Programmatic);
+            return;
+        }
+        if (ComposeControl.IsAside)
+        {
+            ComposeControl.CloseAndSave();
             return;
         }
         ThreadListView.Focus(FocusState.Programmatic);
@@ -2319,7 +2445,9 @@ public sealed partial class MainWindow : Window
         AddFlyoutItem(flyout, "Move to… (V)", () => { if (!inSelection && idx >= 0) SetFocusRow(idx, false); OpenPalette("move"); });
         AddFlyoutItem(flyout, "Label… (L)", () => { if (!inSelection && idx >= 0) SetFocusRow(idx, false); OpenPalette("label"); });
         flyout.Items.Add(new MenuFlyoutSeparator());
-        AddFlyoutItem(flyout, "Reply (R)", () => OpenReplyCompose(ReplyMode.Reply, item.ThreadId));
+        bool defaultAll = Model.DefaultReplyMode == DefaultReplyMode.ReplyAll;
+        AddFlyoutItem(flyout, defaultAll ? "Reply All (R)" : "Reply (R)", () => OpenReplyCompose(Model.PrimaryReplyMode, item.ThreadId));
+        AddFlyoutItem(flyout, defaultAll ? "Reply to Sender (Shift+R)" : "Reply All (Shift+R)", () => OpenReplyCompose(Model.AlternateReplyMode, item.ThreadId));
         flyout.ShowAt(ThreadListView, e.GetPosition(ThreadListView));
     }
 
@@ -2373,6 +2501,10 @@ public sealed partial class MainWindow : Window
 
     private void OnThreadItemClick(object sender, ItemClickEventArgs e)
     {
+        if (ComposeControl.IsOpen)
+        {
+            ComposeControl.SetAside();
+        }
         int idx = _source.IndexOf(e.ClickedItem);
         if (idx >= 0)
         {
@@ -2381,6 +2513,11 @@ public sealed partial class MainWindow : Window
             ThreadListView.Focus(FocusState.Programmatic);
         }
     }
+
+    private void OnReaderReplyClick(object sender, RoutedEventArgs e) => OpenReplyCompose(Model.PrimaryReplyMode);
+    private void OnReaderForwardClick(object sender, RoutedEventArgs e) => OpenReplyCompose(ReplyMode.Forward);
+    private void OnDraftAsideResumeClick(object sender, RoutedEventArgs e) => ResumeAsideCompose();
+    private void OnDraftAsideDiscardClick(object sender, RoutedEventArgs e) => ComposeControl.DiscardActiveOrAside();
 
     private void OnThreadListGotFocus(object sender, RoutedEventArgs e) => _source.SetListHasKeyboard(true);
     private void OnThreadListLostFocus(object sender, RoutedEventArgs e) => _source.SetListHasKeyboard(false);

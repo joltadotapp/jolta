@@ -19,6 +19,12 @@ public enum MarkReadDelay
     Never,
 }
 
+public enum DefaultReplyMode
+{
+    Reply,
+    ReplyAll,
+}
+
 public abstract record ListSource
 {
     public sealed record UnifiedInbox : ListSource
@@ -165,6 +171,21 @@ public sealed class AppModel : CoreListener, IDisposable
     public Dictionary<long, bool> ExpandedMessages { get; } = new();
     public double ReaderZoom { get; private set; } = 1.0;
     public MarkReadDelay MarkReadMode { get; set; } = MarkReadDelay.AfterOneSecond;
+    private DefaultReplyMode _defaultReplyMode = DefaultReplyMode.Reply;
+    public DefaultReplyMode DefaultReplyMode
+    {
+        get => _defaultReplyMode;
+        set
+        {
+            if (_defaultReplyMode == value) return;
+            _defaultReplyMode = value;
+            PrefsChanged?.Invoke();
+        }
+    }
+    public ReplyMode PrimaryReplyMode =>
+        _defaultReplyMode == DefaultReplyMode.ReplyAll ? ReplyMode.ReplyAll : ReplyMode.Reply;
+    public ReplyMode AlternateReplyMode =>
+        _defaultReplyMode == DefaultReplyMode.ReplyAll ? ReplyMode.Reply : ReplyMode.ReplyAll;
     public bool IsWindowActive { get; private set; } = true;
     public bool SidebarCollapsed { get; private set; }
     public ToastMessage? CurrentToast { get; private set; }
@@ -179,6 +200,7 @@ public sealed class AppModel : CoreListener, IDisposable
     public event Action<int>? ReaderScrollRequested;
     public event Action<double>? ZoomChanged;
     public event Action? SidebarToggled;
+    public event Action? PrefsChanged;
     public event Action<CoreEvent>? CoreEventReceived;
     public event Action<string>? PaletteRequested;   // "commands" | "snooze" | "move" | "label" | "themes" | "help"
     public event Action<ComposeData>? ComposeRequested;

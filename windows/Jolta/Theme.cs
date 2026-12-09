@@ -197,11 +197,23 @@ public sealed class GraphiteTheme
         .jolta-sig.jolta-muted { color: var(--tx3); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tx3) 55%, transparent); }
         .jolta-sig.jolta-warn { color: var(--acctx); box-shadow: inset 0 0 0 1px var(--acc); }
         .jolta-snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--tx3); }
+        .jolta-actions { display: none; }
         .jolta-date { color: var(--tx3); font: 11.5px "Cascadia Mono", Consolas, monospace; }
         .jolta-to { display: none; }
         .jolta-message[open] > summary { height: auto; flex-wrap: wrap; padding-top: 18px; row-gap: 2px; }
         .jolta-message[open] .jolta-from { width: auto; font-size: 13.5px; }
         .jolta-message[open] .jolta-snippet { visibility: hidden; }
+        .jolta-message[open] .jolta-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; margin: -2px 0; opacity: 0; }
+        .jolta-message[open]:hover .jolta-actions, .jolta-message[open] .jolta-actions:focus-within { opacity: 1; }
+        .jolta-action { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px;
+          color: var(--tx3); text-decoration: none; cursor: default; }
+        .jolta-action:hover { background: var(--fill); color: var(--tx); }
+        .jolta-action:focus { outline: none; }
+        .jolta-action:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+        @media (prefers-reduced-motion: no-preference) {
+          .jolta-actions { transition: opacity .16s ease; }
+          .jolta-action { transition: background-color .16s ease, color .16s ease; }
+        }
         .jolta-message[open] .jolta-to { display: block; flex-basis: 100%; color: var(--tx3); font-size: 12.5px;
           overflow: hidden; text-overflow: ellipsis; }
         .jolta-sigline { display: none; }
@@ -211,7 +223,8 @@ public sealed class GraphiteTheme
         .jolta-notice { margin: 0 0 18px; color: var(--tx2); }
         .jolta-body { padding: 14px 0 24px; max-width: 68ch; overflow-wrap: anywhere; }
         .jolta-body img { max-width: 100%; height: auto; }
-        .jolta-body.jolta-wide { max-width: 100%; width: fit-content; margin: 0 auto; overflow-x: auto; }
+        .jolta-body.jolta-wide { max-width: 100%; width: fit-content; margin: 0 auto; overflow-x: auto; overflow-wrap: break-word; }
+        .jolta-body.jolta-wide td img { max-width: none; }
         .jolta-body img.jolta-fit { height: auto !important; }
         .jolta-body img.jolta-fit:not(.jolta-full):not(a[href] img) { cursor: zoom-in; }
         .jolta-body img.jolta-natural, .jolta-body img.jolta-full { max-width: none !important; }

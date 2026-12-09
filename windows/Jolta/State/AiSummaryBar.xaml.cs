@@ -14,9 +14,9 @@ namespace Jolta.State;
 /// </summary>
 public sealed partial class AiSummaryBar : UserControl
 {
-    private const uint AutoSummaryMinMessages = 3;
-    private const int AutoSummaryMinHtmlChars = 4000;
     private const int AutoSummaryDelayMs = 400;
+    private const int SkeletonRowCount = 4;
+    private static readonly double[] SkeletonRowWidths = [0.88, 0.96, 0.74, 0.62];
 
     private enum SummaryState
     {
@@ -37,6 +37,7 @@ public sealed partial class AiSummaryBar : UserControl
     private SummaryState _state = SummaryState.Hidden;
     private AiPhase _phase = AiPhase.Starting;
     private string _text = "";
+    private string _replacedText = "";
     private string _modelLabel = "";
     private string _activeLabel = "";
     private string _errorMessage = "";
@@ -73,6 +74,7 @@ public sealed partial class AiSummaryBar : UserControl
         CancelRunningWork();
         _currentThread = thread;
         _text = "";
+        _replacedText = "";
         _modelLabel = "";
         _activeLabel = "";
         _errorMessage = "";
@@ -102,15 +104,6 @@ public sealed partial class AiSummaryBar : UserControl
             return;
         }
 
-        bool needsAutoRun = cached is not null
-            ? !cached.Current
-            : IsLongThread(thread);
-
-        if (!needsAutoRun)
-        {
-            return;
-        }
-
         long threadId = thread.ThreadId;
         string label = settings.Label;
         var cts = new CancellationTokenSource();
@@ -121,6 +114,23 @@ public sealed partial class AiSummaryBar : UserControl
         {
             try
             {
+                bool due = cached is not null ? !cached.Current : await _model.Core.SummaryDue(threadId);
+                if (!due || token.IsCancellationRequested) return;
+
+                // Reserve the summary card's place immediately with skeleton lines so the
+                // conversation below doesn't jump while the model starts and streams.
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_unloaded || token.IsCancellationRequested || _currentThread?.ThreadId != threadId) return;
+                    if (_state == SummaryState.Hidden)
+                    {
+                        _activeLabel = string.IsNullOrWhiteSpace(label) ? "AI" : label;
+                        _state = SummaryState.Working;
+                        _phase = AiPhase.Starting;
+                        RenderState();
+                    }
+                });
+
                 await Task.Delay(AutoSummaryDelayMs, token);
                 if (token.IsCancellationRequested) return;
                 DispatcherQueue.TryEnqueue(() =>
@@ -133,6 +143,7 @@ public sealed partial class AiSummaryBar : UserControl
                 });
             }
             catch (OperationCanceledException) { }
+            catch { }
         });
     }
 
@@ -256,10 +267,18 @@ public sealed partial class AiSummaryBar : UserControl
         }
 
         long runId = ++_runId;
+        if (_state != SummaryState.Working)
+        {
+            _replacedText = _text;
+        }
+        if (fresh)
+        {
+            _text = "";
+        }
         _activeLabel = string.IsNullOrWhiteSpace(label) ? "AI" : label;
         _errorMessage = "";
 
-        if (!automatic || !string.IsNullOrEmpty(_text))
+        if (!automatic || !string.IsNullOrEmpty(_text) || _state == SummaryState.Working)
         {
             _state = SummaryState.Working;
             _phase = AiPhase.Starting;
@@ -407,7 +426,8 @@ public sealed partial class AiSummaryBar : UserControl
             ErrorSettingsButton.Visibility = mentionsSettings ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        bool showBullets = _state is SummaryState.Done or SummaryState.Working && !string.IsNullOrWhiteSpace(_text);
+        bool showBullets = _state is SummaryState.Done or SummaryState.Working &&
+            (_state == SummaryState.Working || !string.IsNullOrWhiteSpace(_text));
         BulletsPanel.Visibility = showBullets ? Visibility.Visible : Visibility.Collapsed;
         if (showBullets)
         {
@@ -418,12 +438,13 @@ public sealed partial class AiSummaryBar : UserControl
     private void RenderBullets()
     {
         BulletsPanel.Children.Clear();
-        if (_themeStore is null || string.IsNullOrWhiteSpace(_text)) return;
+        if (_themeStore is null) return;
 
         var t = _themeStore.Active;
         var textBrush = _outdated ? t.Text2Brush : t.TextBrush;
+        var lines = string.IsNullOrWhiteSpace(_text) ? new List<string>() : ParseBulletLines(_text);
 
-        foreach (string line in ParseBulletLines(_text))
+        foreach (string line in lines)
         {
             var row = new Grid { ColumnSpacing = 8 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -452,6 +473,52 @@ public sealed partial class AiSummaryBar : UserControl
             row.Children.Add(content);
 
             BulletsPanel.Children.Add(row);
+        }
+
+        // While streaming or waiting for the model, pad with skeleton rows up to at least
+        // 4 lines (or the previous summary's line count on refresh) so the email below
+        // shifts at most once when the summary completes.
+        if (_state == SummaryState.Working)
+        {
+            int targetRows = SkeletonRowCount;
+            if (!string.IsNullOrWhiteSpace(_replacedText))
+            {
+                targetRows = Math.Max(targetRows, ParseBulletLines(_replacedText).Count);
+            }
+
+            for (int i = lines.Count; i < targetRows; i++)
+            {
+                var skelRow = new Grid { ColumnSpacing = 8, Height = 19 };
+                skelRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                skelRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var dot = new TextBlock
+                {
+                    Text = "•",
+                    FontSize = 13,
+                    Foreground = t.LineBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                Grid.SetColumn(dot, 0);
+                skelRow.Children.Add(dot);
+
+                double frac = SkeletonRowWidths[i % SkeletonRowWidths.Length];
+                var bar = new Border
+                {
+                    Height = 10,
+                    Width = Math.Round(420 * frac),
+                    MaxWidth = 520,
+                    CornerRadius = new CornerRadius(5),
+                    Background = t.Line2Brush,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Opacity = 0.7,
+                };
+                Grid.SetColumn(bar, 1);
+                skelRow.Children.Add(bar);
+
+                BulletsPanel.Children.Add(skelRow);
+            }
         }
     }
 
@@ -521,10 +588,6 @@ public sealed partial class AiSummaryBar : UserControl
         AiPhase.Writing => "Writing…",
         _ => "Working…",
     };
-
-    private static bool IsLongThread(ThreadView thread) =>
-        thread.MessageCount >= AutoSummaryMinMessages
-        || (thread.Html?.Length ?? 0) >= AutoSummaryMinHtmlChars;
 
     private SummaryInfo? TryGetCachedSummary(long threadId)
     {

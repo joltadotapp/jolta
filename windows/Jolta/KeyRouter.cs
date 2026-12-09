@@ -28,7 +28,9 @@ public enum MailCommand
     Label,
     Undo,
     Compose,
+    NewMessage,
     Reply,
+    AlternateReply,
     ReplyAll,
     Forward,
     ToggleVip,
@@ -101,6 +103,8 @@ public sealed class KeyRouter
             {
                 case VirtualKey.K:
                     return Dispatch(e, MailCommand.CommandPalette);
+                case VirtualKey.N when !shift:
+                    return Dispatch(e, MailCommand.NewMessage);
                 case VirtualKey.F:
                     return Dispatch(e, MailCommand.Find);
                 case VirtualKey.U:
@@ -206,6 +210,7 @@ public sealed class KeyRouter
             VirtualKey.Z when !shift => MailCommand.Undo,
             VirtualKey.C when shift => MailCommand.ToggleDayPanel,
             VirtualKey.C when !shift => MailCommand.Compose,
+            VirtualKey.R when shift => MailCommand.AlternateReply,
             VirtualKey.R when !shift => MailCommand.Reply,
             VirtualKey.A when !shift => MailCommand.ReplyAll,
             VirtualKey.F when !shift => MailCommand.Forward,

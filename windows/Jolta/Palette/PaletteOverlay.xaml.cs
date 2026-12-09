@@ -73,8 +73,10 @@ public sealed partial class PaletteOverlay : UserControl
         new("Triage & Actions", ["D"], "Save Attachments…"),
 
         // Compose & Messages
-        new("Compose & Messages", ["C"], "New Message"),
-        new("Compose & Messages", ["R"], "Reply"),
+        new("Compose & Messages", ["C"], "New Message / Resume Draft"),
+        new("Compose & Messages", ["Ctrl+N"], "New Message"),
+        new("Compose & Messages", ["R"], "Reply (or Reply All per Settings)"),
+        new("Compose & Messages", ["Shift+R"], "Alternate Reply (Sender / All)"),
         new("Compose & Messages", ["A"], "Reply All"),
         new("Compose & Messages", ["F"], "Forward"),
         new("Compose & Messages", ["Ctrl+J"], "Summarize Conversation"),
@@ -562,8 +564,19 @@ public sealed partial class PaletteOverlay : UserControl
             {
                 items.Add(new PaletteItem("label", "Label…", "\uE8EC", () => Open("label"), Keys: "L", KeepsOpen: true));
             }
-            items.Add(new PaletteItem("reply", "Reply", "\uE97A", () => run(MailCommand.Reply), Keys: "R"));
-            items.Add(new PaletteItem("reply-all", "Reply All", "\uE8C2", () => run(MailCommand.ReplyAll), Keys: "A"));
+            bool defaultAll = _model?.DefaultReplyMode == DefaultReplyMode.ReplyAll;
+            items.Add(new PaletteItem(
+                "reply",
+                defaultAll ? "Reply All" : "Reply",
+                defaultAll ? "\uE8C2" : "\uE97A",
+                () => run(MailCommand.Reply),
+                Keys: "R"));
+            items.Add(new PaletteItem(
+                "reply-alt",
+                defaultAll ? "Reply to Sender" : "Reply All",
+                defaultAll ? "\uE97A" : "\uE8C2",
+                () => run(MailCommand.AlternateReply),
+                Keys: defaultAll ? "Shift+R" : "A"));
             items.Add(new PaletteItem("forward", "Forward", "\uE72A", () => run(MailCommand.Forward), Keys: "F"));
             items.Add(new PaletteItem("toggle-vip", "Toggle VIP", "\uE735", () => run(MailCommand.ToggleVip), Keys: "!", SearchAliases: "Mark Sender as VIP"));
             items.Add(new PaletteItem("unsubscribe", "Unsubscribe", "\uE8F8", () => run(MailCommand.Unsubscribe), Keys: "Ctrl+U", SearchAliases: "Unsubscribe and Archive"));

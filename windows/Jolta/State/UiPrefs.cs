@@ -37,6 +37,7 @@ public sealed class UiPrefs
     public string LightPaletteId { get; set; } = GraphiteTheme.Light.Id;
     public ReadingSize TextSize { get; set; } = ReadingSize.Standard;
     public MarkReadDelay MarkReadMode { get; set; } = MarkReadDelay.AfterOneSecond;
+    public DefaultReplyMode DefaultReplyMode { get; set; } = DefaultReplyMode.Reply;
     public bool SidebarCollapsed { get; set; }
     public bool ShowsDayPanel { get; set; }
 

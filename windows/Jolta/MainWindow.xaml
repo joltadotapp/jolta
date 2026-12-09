@@ -381,6 +381,7 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
                         <!-- Reader header: Back button (narrow mode), Subject, metadata, Unsubscribe, Remote-image banner -->
@@ -415,13 +416,27 @@
                                     </StackPanel>
                                 </Grid>
 
-                                <!-- Sub-header: message count + Unsubscribe -->
-                                <StackPanel x:Name="ReaderSubMetaRow" Orientation="Horizontal" Spacing="12" Visibility="Collapsed">
-                                    <TextBlock x:Name="ReaderMsgCountText" FontSize="12" VerticalAlignment="Center" />
-                                    <Button x:Name="UnsubscribeButton" Content="Unsubscribe (Ctrl+U)" FontSize="11.5" Height="22"
-                                            Padding="8,0" CornerRadius="4" BorderThickness="1" Visibility="Collapsed"
-                                            Click="OnUnsubscribeClick" IsTabStop="False" />
-                                </StackPanel>
+                                <!-- Sub-header: message count + Reply/Forward toolbar + Unsubscribe -->
+                                <Grid x:Name="ReaderSubMetaRow" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ReaderMsgCountText" FontSize="12" VerticalAlignment="Center" />
+                                        <Button x:Name="UnsubscribeButton" Content="Unsubscribe (Ctrl+U)" FontSize="11.5" Height="22"
+                                                Padding="8,0" CornerRadius="4" BorderThickness="1" Visibility="Collapsed"
+                                                Click="OnUnsubscribeClick" IsTabStop="False" />
+                                    </StackPanel>
+                                    <StackPanel x:Name="ReaderActionToolbar" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button x:Name="ReaderReplyButton" Content="Reply (R)" FontSize="11.5" Height="24"
+                                                Padding="9,0" CornerRadius="5" BorderThickness="1"
+                                                Click="OnReaderReplyClick" IsTabStop="False" />
+                                        <Button x:Name="ReaderForwardButton" Content="Forward (F)" FontSize="11.5" Height="24"
+                                                Padding="9,0" CornerRadius="5" BorderThickness="1"
+                                                Click="OnReaderForwardClick" IsTabStop="False" />
+                                    </StackPanel>
+                                </Grid>
 
                                 <!-- Remote images blocked banner -->
                                 <StackPanel x:Name="RemoteImagesBanner" Orientation="Horizontal" Spacing="8" Visibility="Collapsed" Margin="0,4,0,0">
@@ -478,6 +493,18 @@
                                     BorderThickness="0" FontSize="12" FontWeight="Medium"
                                     Click="OnNewRepliesPillClick" IsTabStop="False" />
 
+                            <!-- Floating hovered link destination pill (bold host + punycode) -->
+                            <Border x:Name="LinkPreviewBar" Visibility="Collapsed"
+                                    HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                    Margin="12,0,12,10" Padding="9,4" CornerRadius="6" BorderThickness="1"
+                                    MaxWidth="640" IsHitTestVisible="False">
+                                <TextBlock x:Name="LinkPreviewText"
+                                           FontFamily="Cascadia Mono, Consolas"
+                                           FontSize="11.5"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxLines="1" />
+                            </Border>
+
                             <!-- Empty / Multi-select / Open-failure state -->
                             <StackPanel x:Name="ReaderEmptyState"
                                         VerticalAlignment="Center"
@@ -491,6 +518,30 @@
                                         Padding="12,0" CornerRadius="5" BorderThickness="1" Visibility="Collapsed"
                                         HorizontalAlignment="Center" Click="OnReaderRetryClick" IsTabStop="False" />
                             </StackPanel>
+                        </Grid>
+
+                        <!-- Set-aside draft resume bar (Esc while writing sets draft aside) -->
+                        <Grid x:Name="DraftAsideBar" Grid.Row="4" Height="42" Padding="20,0,14,0"
+                              BorderThickness="0,1,0,0" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="DraftAsideIcon" Grid.Column="0" Text="&#xE70F;"
+                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12.5"
+                                       VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <TextBlock x:Name="DraftAsideSubjectText" Grid.Column="1" Text="New message"
+                                       FontSize="12.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <Button x:Name="DraftAsideDiscardButton" Grid.Column="2" Height="26" Width="28"
+                                    Padding="0" Margin="8,0,6,0" CornerRadius="5" BorderThickness="0"
+                                    ToolTipService.ToolTip="Discard draft" Click="OnDraftAsideDiscardClick" IsTabStop="False">
+                                <TextBlock Text="&#xE74D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                            </Button>
+                            <Button x:Name="DraftAsideResumeButton" Grid.Column="3" Content="Resume (C)"
+                                    FontSize="11.5" Height="26" Padding="10,0" CornerRadius="5" BorderThickness="1"
+                                    Click="OnDraftAsideResumeClick" IsTabStop="False" />
                         </Grid>
                     </Grid>
 
