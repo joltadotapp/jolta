@@ -71,6 +71,9 @@ public sealed partial class SettingsWindow : Window
     // General page state
     private NotifySettings _notifySettings = new(NotifyScope.Important, true, BadgeScope.AllUnread);
     private string? _notifyError;
+    private List<MailSender> _senders = [];
+    private SenderChoice? _defaultSender;
+    private string? _defaultSenderError;
     private List<SectionInfo> _sectionsSaved = [];
     private List<SectionInfo> _sectionsDraft = [];
     private string? _sectionsError;
@@ -133,6 +136,9 @@ public sealed partial class SettingsWindow : Window
     private string _aiModelDraft = "";
     private string? _aiError;
     private string? _aiStatus;
+    private uint _aiBackgroundPending;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _aiPendingTimer;
+    private TextBlock? _aiSortStatusTitleText;
 
     // Agents (MCP) page state
     private bool _agentsPaused;
@@ -187,6 +193,10 @@ public sealed partial class SettingsWindow : Window
     public void SelectPage(string page)
     {
         _currentPage = NormalizePage(page);
+        if (_currentPage != "ai")
+        {
+            StopAiPendingPolling();
+        }
         if (_currentPage == "general") LoadGeneralData();
         else if (_currentPage == "accounts") LoadAccountsData();
         else if (_currentPage == "calendar") LoadCalendarData(checkAway: true);
@@ -195,6 +205,7 @@ public sealed partial class SettingsWindow : Window
 
         RebuildNav();
         RebuildCurrentPage();
+        UpdateAiPendingPolling();
         PageScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
     }
 
@@ -223,6 +234,7 @@ public sealed partial class SettingsWindow : Window
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        StopAiPendingPolling();
         _themeStore.Changed -= OnThemeChanged;
         _model.AccountsChanged -= OnAccountsChanged;
         _model.SyncStateChanged -= OnSyncStateChanged;
@@ -444,6 +456,19 @@ public sealed partial class SettingsWindow : Window
 
         try
         {
+            _senders = [.. _model.Core.Senders()];
+            _defaultSender = _model.Core.DefaultSender();
+            _defaultSenderError = null;
+        }
+        catch (Exception ex)
+        {
+            _senders = [];
+            _defaultSender = null;
+            _defaultSenderError = ex.Message;
+        }
+
+        try
+        {
             _sectionsSaved = [.. _model.Core.Sections()];
             _sectionsDraft = _sectionsSaved.Select(s => s with { }).ToList();
             _sectionsError = null;
@@ -535,7 +560,46 @@ public sealed partial class SettingsWindow : Window
             [MakeSettingRow("Mark as read", "How long a conversation stays open before it counts as read.", markReadCombo)],
             footer: "Replying to or forwarding a conversation always marks it read."));
 
-        // 2b. Writing (Default reply)
+        // 2b. Writing (New messages from + Default reply)
+        var writingRows = new List<UIElement>();
+        if (_senders.Count > 1)
+        {
+            var senderOptions = new List<(string Label, SenderChoice Value)>(_senders.Count);
+            foreach (var sender in _senders)
+            {
+                string label = sender.Alias is not null
+                    ? $"{sender.Address} (alias)"
+                    : sender.Address;
+                senderOptions.Add((label, new SenderChoice(sender.AccountId, sender.Alias)));
+            }
+
+            var selectedSender = senderOptions[0].Value;
+            if (_defaultSender is { } savedDefault)
+            {
+                foreach (var opt in senderOptions)
+                {
+                    if (opt.Value.AccountId == savedDefault.AccountId &&
+                        string.Equals(opt.Value.Alias, savedDefault.Alias, StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedSender = opt.Value;
+                        break;
+                    }
+                }
+            }
+
+            var defaultSenderCombo = MakeComboBox(senderOptions, selectedSender, SaveDefaultSender);
+            defaultSenderCombo.MinWidth = 220;
+            writingRows.Add(MakeSettingRow(
+                "New messages from",
+                "In one account's folders, a new message is from that account. In the combined Inbox, Starred and other views that mix accounts, it is from this address.",
+                defaultSenderCombo));
+
+            if (!string.IsNullOrEmpty(_defaultSenderError))
+            {
+                writingRows.Add(MakeMessageBlock(_defaultSenderError, isError: true));
+            }
+        }
+
         var defaultReplyCombo = MakeComboBox(
         [
             ("Reply to sender", DefaultReplyMode.Reply),
@@ -545,12 +609,12 @@ public sealed partial class SettingsWindow : Window
             _model.DefaultReplyMode = mode;
         });
 
-        PageContainer.Children.Add(MakeSection(
-            "Writing",
-            [MakeSettingRow(
-                "Default reply",
-                "What R, the toolbar Reply button, and notification replies do. Press Shift+R for the other mode.",
-                defaultReplyCombo)]));
+        writingRows.Add(MakeSettingRow(
+            "Default reply",
+            "What R, the toolbar Reply button, and notification replies do. Press Shift+R for the other mode.",
+            defaultReplyCombo));
+
+        PageContainer.Children.Add(MakeSection("Writing", writingRows));
 
         // 3. Split-inbox Sections
         var addSectionBtn = MakeSmallButton("Add Section", () =>
@@ -742,6 +806,21 @@ public sealed partial class SettingsWindow : Window
             snippetRows,
             accessory: addSnippetBtn,
             footer: "{first name}, {name} and {email} fill in from the message's first recipient."));
+    }
+
+    private void SaveDefaultSender(SenderChoice choice)
+    {
+        try
+        {
+            _model.Core.SetDefaultSender(choice);
+            _defaultSender = choice;
+            _defaultSenderError = null;
+        }
+        catch (Exception ex)
+        {
+            _defaultSenderError = ex.Message;
+            RebuildCurrentPage();
+        }
     }
 
     private void SaveNotifySettings(NotifySettings next)
@@ -2604,6 +2683,7 @@ public sealed partial class SettingsWindow : Window
         {
             _aiSettings = _model.Core.AiSettings();
             _localModels = _model.Core.LocalModels().ToList();
+            _aiBackgroundPending = ReadAiBackgroundPending();
             _aiError = null;
             SyncAiDraftFromSettings();
         }
@@ -2909,24 +2989,76 @@ public sealed partial class SettingsWindow : Window
             PageContainer.Children.Add(MakeSection(sectionTitle, configRows));
         }
 
-        // 3. AI Features (Auto-sorting + Auto-summary toggles)
+        // 3. AI Features (Auto-sorting + live status / Needs reply section + Auto-summary + Write with AI)
         bool aiEnabled = _aiSettings?.Provider is not null && _aiProviderChoice != "off";
-        var sortToggle = MakeToggleSwitch(_aiSettings?.SortsMail ?? false, on => ToggleAiSort(on), enabled: aiEnabled);
+        bool sortsMail = _aiSettings?.SortsMail == true;
+        var sortToggle = MakeToggleSwitch(sortsMail, on => ToggleAiSort(on), enabled: aiEnabled);
         var summaryToggle = MakeToggleSwitch(_aiSettings?.AutoSummary ?? false, on => ToggleAiSummary(on), enabled: aiEnabled);
+
+        var featureRows = new List<UIElement>
+        {
+            MakeSettingRow(
+                "Sort new mail",
+                "Marks conversations waiting for your reply and files new mail by category for search and sections.",
+                sortToggle),
+        };
+
+        _aiSortStatusTitleText = null;
+        if (sortsMail)
+        {
+            _aiBackgroundPending = ReadAiBackgroundPending();
+            SectionInfo[] currentSections;
+            try
+            {
+                currentSections = _model.Core.Sections();
+            }
+            catch
+            {
+                currentSections = [];
+            }
+
+            bool hasNeedsReplySection = currentSections.Any(s =>
+                s.Query.Contains("is:needs-reply", StringComparison.OrdinalIgnoreCase));
+
+            featureRows.Add(MakeAiSortStatusRow(
+                FormatAiSortStatusTitle(_aiBackgroundPending),
+                hasNeedsReplySection
+                    ? "Your inbox has a Needs reply section."
+                    : "A section above the inbox with only the conversations that wait for you.",
+                hasNeedsReplySection ? null : MakeSmallButton("Add Section", AddNeedsReplySection)));
+        }
+
+        featureRows.Add(MakeSettingRow(
+            "Summarize long conversations as they open",
+            "Automatically summarizes threads with three or more messages or one long message.",
+            summaryToggle));
+
+        var writeShortcutCap = new Border
+        {
+            Background = t.KbdBrush,
+            BorderBrush = t.LineBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(8, 3, 8, 3),
+            Child = new TextBlock
+            {
+                Text = "Ctrl+J",
+                FontSize = 11.5,
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                Foreground = t.Text2Brush,
+            },
+        };
+        featureRows.Add(MakeSettingRow(
+            "Write with AI",
+            "Press Ctrl+J while writing and say what the message should say, or jot rough notes in the message first.",
+            writeShortcutCap));
 
         PageContainer.Children.Add(MakeSection(
             "Features",
-            [
-                MakeSettingRow(
-                    "Sort new mail",
-                    "Marks conversations waiting for your reply and files new mail by category for search and sections.",
-                    sortToggle),
-                MakeSettingRow(
-                    "Summarize long conversations as they open",
-                    "Automatically summarizes threads with three or more messages or one long message.",
-                    summaryToggle),
-            ],
+            featureRows,
             footer: aiEnabled ? null : "Choose a provider above to enable automatic sorting and summaries."));
+
+        UpdateAiPendingPolling();
     }
 
     private void PickAiProvider(string choice)
@@ -3168,14 +3300,144 @@ public sealed partial class SettingsWindow : Window
         {
             _model.Core.SetAiSettings(_aiSettings with { SortMail = on });
             _aiSettings = _model.Core.AiSettings();
+            _aiBackgroundPending = ReadAiBackgroundPending();
             _aiError = null;
         }
         catch (Exception ex)
         {
             _aiError = ex.Message;
-            RebuildCurrentPage();
+        }
+        RebuildCurrentPage();
+    }
+
+    private UIElement MakeAiSortStatusRow(string title, string detail, FrameworkElement? control)
+    {
+        var t = _themeStore.Active;
+        var grid = new Grid
+        {
+            Padding = new Thickness(14, 10, 14, 10),
+            ColumnSpacing = 16,
+            MinHeight = 46,
+        };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        var titleBlock = new TextBlock
+        {
+            Text = title,
+            FontSize = 13,
+            FontWeight = FontWeights.Medium,
+            Foreground = t.TextBrush,
+        };
+        _aiSortStatusTitleText = titleBlock;
+        left.Children.Add(titleBlock);
+        left.Children.Add(new TextBlock
+        {
+            Text = detail,
+            FontSize = 11.5,
+            Foreground = t.Text3Brush,
+            TextWrapping = TextWrapping.WrapWholeWords,
+        });
+        Grid.SetColumn(left, 0);
+        grid.Children.Add(left);
+
+        if (control is not null)
+        {
+            control.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(control, 1);
+            grid.Children.Add(control);
+        }
+
+        return grid;
+    }
+
+    private void AddNeedsReplySection()
+    {
+        try
+        {
+            var existing = _model.Core.Sections();
+            if (!existing.Any(s => s.Query.Contains("is:needs-reply", StringComparison.OrdinalIgnoreCase)))
+            {
+                var updated = existing.Concat([new SectionInfo(0, "Needs reply", "is:needs-reply")]).ToArray();
+                _model.Core.SetSections(updated);
+                _sectionsSaved = [.. _model.Core.Sections()];
+                _sectionsDraft = _sectionsSaved.Select(s => s with { }).ToList();
+                _model.ReloadAccountsAsync();
+            }
+            _aiError = null;
+        }
+        catch (Exception ex)
+        {
+            _aiError = ex.Message;
+        }
+        RebuildCurrentPage();
+    }
+
+    private void UpdateAiPendingPolling()
+    {
+        bool shouldPoll = _currentPage == "ai" && _aiSettings?.SortsMail == true;
+        if (!shouldPoll)
+        {
+            StopAiPendingPolling();
+            return;
+        }
+
+        if (_aiPendingTimer is null)
+        {
+            _aiPendingTimer = DispatcherQueue.CreateTimer();
+            _aiPendingTimer.Interval = TimeSpan.FromMilliseconds(1500);
+            _aiPendingTimer.IsRepeating = true;
+            _aiPendingTimer.Tick += OnAiPendingTimerTick;
+        }
+
+        if (!_aiPendingTimer.IsRunning)
+        {
+            _aiPendingTimer.Start();
         }
     }
+
+    private void StopAiPendingPolling()
+    {
+        _aiPendingTimer?.Stop();
+        _aiSortStatusTitleText = null;
+    }
+
+    private void OnAiPendingTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (_currentPage != "ai" || _aiSettings?.SortsMail != true)
+        {
+            StopAiPendingPolling();
+            return;
+        }
+
+        uint pending = ReadAiBackgroundPending();
+        if (pending != _aiBackgroundPending)
+        {
+            _aiBackgroundPending = pending;
+            if (_aiSortStatusTitleText is not null)
+            {
+                _aiSortStatusTitleText.Text = FormatAiSortStatusTitle(pending);
+            }
+        }
+    }
+
+    private uint ReadAiBackgroundPending()
+    {
+        try
+        {
+            return _model.Core.AiBackgroundPending();
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static string FormatAiSortStatusTitle(uint pending) =>
+        pending > 0
+            ? $"Sorting {pending} message{(pending == 1 ? "" : "s")}…"
+            : "Needs reply section";
 
     private void ToggleAiSummary(bool on)
     {

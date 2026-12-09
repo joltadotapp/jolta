@@ -15,6 +15,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -411,6 +412,23 @@
                             <TextBlock Text="Attach" FontSize="12" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
+
+                    <Border x:Name="ToolbarDivider5" Width="1" Height="16" Margin="5,0" />
+
+                    <Button x:Name="AiWriteButton"
+                            Height="26"
+                            Padding="7,0"
+                            CornerRadius="5"
+                            BorderThickness="0"
+                            IsTabStop="False"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Write with AI (Ctrl+J)"
+                            Click="OnAiWriteButtonClick">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <TextBlock Text="&#x2726;" FontSize="11" VerticalAlignment="Center" />
+                            <TextBlock Text="AI (Ctrl+J)" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </ScrollViewer>
         </Grid>
@@ -426,9 +444,152 @@
             <StackPanel x:Name="AttachmentChipsPanel" Orientation="Horizontal" Spacing="8" />
         </ScrollViewer>
 
+        <!-- Compact Graphite inline Write with AI bar (Ctrl+J) -->
+        <Border x:Name="AiWriterBar"
+                Grid.Row="4"
+                Visibility="Collapsed"
+                Margin="24,10,20,0"
+                Padding="12,8"
+                CornerRadius="8"
+                BorderThickness="1">
+            <StackPanel Spacing="6">
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock x:Name="AiWriterIcon"
+                               Grid.Column="0"
+                               Text="&#x2726;"
+                               FontSize="12"
+                               VerticalAlignment="Center" />
+
+                    <TextBox x:Name="AiPromptBox"
+                             Grid.Column="1"
+                             PlaceholderText="Say what the message should say, or leave blank to polish your notes…"
+                             FontSize="13"
+                             BorderThickness="0"
+                             Padding="0,4"
+                             MinHeight="26"
+                             VerticalAlignment="Center"
+                             PreviewKeyDown="OnAiPromptPreviewKeyDown" />
+
+                    <StackPanel Grid.Column="2"
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                VerticalAlignment="Center">
+                        <Button x:Name="AiWriteSubmitButton"
+                                Content="Write"
+                                FontSize="11.5"
+                                FontWeight="SemiBold"
+                                Height="24"
+                                Padding="10,0"
+                                CornerRadius="5"
+                                BorderThickness="1"
+                                IsTabStop="False"
+                                ToolTipService.ToolTip="Write with AI (Enter)"
+                                Click="OnAiWriteSubmitClick" />
+
+                        <Button x:Name="AiStopButton"
+                                Content="Stop"
+                                FontSize="11.5"
+                                Height="24"
+                                Padding="10,0"
+                                CornerRadius="5"
+                                BorderThickness="1"
+                                IsTabStop="False"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="Stop generating (Esc)"
+                                Click="OnAiStopClick" />
+
+                        <Button x:Name="AiKeepButton"
+                                Content="Keep"
+                                FontSize="11.5"
+                                FontWeight="SemiBold"
+                                Height="24"
+                                Padding="10,0"
+                                CornerRadius="5"
+                                BorderThickness="1"
+                                IsTabStop="False"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="Keep draft and close (Enter)"
+                                Click="OnAiKeepClick" />
+
+                        <Button x:Name="AiTryAgainButton"
+                                Content="Try Again"
+                                FontSize="11.5"
+                                Height="24"
+                                Padding="9,0"
+                                CornerRadius="5"
+                                BorderThickness="1"
+                                IsTabStop="False"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="Write again (Ctrl+J)"
+                                Click="OnAiTryAgainClick" />
+
+                        <Button x:Name="AiUndoButton"
+                                Content="Undo"
+                                FontSize="11.5"
+                                Height="24"
+                                Padding="9,0"
+                                CornerRadius="5"
+                                BorderThickness="1"
+                                IsTabStop="False"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="Restore previous text and close (Esc)"
+                                Click="OnAiUndoClick" />
+
+                        <Button x:Name="AiCloseButton"
+                                Content="×"
+                                FontSize="12"
+                                Width="22"
+                                Height="22"
+                                Padding="0"
+                                CornerRadius="4"
+                                BorderThickness="0"
+                                IsTabStop="False"
+                                ToolTipService.ToolTip="Close AI writer (Esc)"
+                                Click="OnAiCloseClick" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- AI status, streaming phase, error, or setup prompt -->
+                <StackPanel x:Name="AiStatusRow"
+                            Orientation="Horizontal"
+                            Spacing="8"
+                            Margin="20,0,0,0"
+                            Visibility="Collapsed">
+                    <ProgressRing x:Name="AiWorkingRing"
+                                  IsActive="False"
+                                  Width="12"
+                                  Height="12"
+                                  VerticalAlignment="Center"
+                                  Visibility="Collapsed" />
+                    <TextBlock x:Name="AiStatusText"
+                               FontSize="11.5"
+                               TextWrapping="WrapWholeWords"
+                               IsTextSelectionEnabled="True"
+                               VerticalAlignment="Center" />
+                    <Button x:Name="AiOpenSettingsButton"
+                            Content="Open AI Settings"
+                            FontSize="11.5"
+                            Height="22"
+                            Padding="9,0"
+                            CornerRadius="4"
+                            BorderThickness="1"
+                            IsTabStop="False"
+                            Visibility="Collapsed"
+                            VerticalAlignment="Center"
+                            Click="OnAiOpenSettingsClick" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
         <!-- Inline Send / Paste error banner -->
         <Border x:Name="ErrorBanner"
-                Grid.Row="4"
+                Grid.Row="5"
                 Visibility="Collapsed"
                 Margin="24,10,20,0"
                 Padding="12,8"
@@ -461,7 +622,7 @@
 
         <!-- WYSIWYG rich message body editor -->
         <RichEditBox x:Name="BodyRichEditBox"
-                     Grid.Row="5"
+                     Grid.Row="6"
                      AcceptsReturn="True"
                      TextWrapping="Wrap"
                      ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -482,7 +643,7 @@
                      Drop="OnComposeDrop" />
 
         <!-- Bottom action bar -->
-        <Grid x:Name="ActionBar" Grid.Row="6" Padding="20,10,20,10" BorderThickness="0,1,0,0">
+        <Grid x:Name="ActionBar" Grid.Row="7" Padding="20,10,20,10" BorderThickness="0,1,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Jolta.Accounts;
 using Jolta.Calendar;
 using Jolta.Compose;
@@ -49,6 +50,9 @@ public sealed partial class MainWindow : Window
     private bool _draggingResizer;
     private double _resizerDragStartX;
     private double _resizerDragStartWidth;
+    private double _readerPointerX;
+    private double _readerPointerY;
+    private bool _hasReaderPointer;
 
     private int _focusedIndex = -1;
     private bool _reportedLaunch;
@@ -326,6 +330,7 @@ public sealed partial class MainWindow : Window
         _reader.ExternalLinkClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
         _reader.JoinMeetingClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
         _reader.HoveredLinkChanged += UpdateLinkPreview;
+        ReaderPaneGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnReaderPanePointerMoved), handledEventsToo: true);
     }
 
     private IReadOnlyList<(string Label, Action Handler)> BuildReaderExtraMenuItems()
@@ -762,6 +767,18 @@ public sealed partial class MainWindow : Window
             defaultAll ? "Reply to all (R) · Shift+R for sender only" : "Reply to sender (R) · Shift+R for Reply All");
     }
 
+    private void OnReaderPanePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        var pos = e.GetCurrentPoint(ReaderPaneGrid).Position;
+        _readerPointerX = pos.X;
+        _readerPointerY = pos.Y;
+        _hasReaderPointer = true;
+        if (LinkPreviewBar.Visibility == Visibility.Visible)
+        {
+            UpdateLinkPreviewAlignment();
+        }
+    }
+
     private void UpdateLinkPreview(ReaderLinkPreview? preview)
     {
         if (preview is null || ComposeControl.IsOpen || _calendarMode)
@@ -769,6 +786,9 @@ public sealed partial class MainWindow : Window
             LinkPreviewBar.Visibility = Visibility.Collapsed;
             return;
         }
+
+        TrySampleReaderCursorPosition();
+        UpdateLinkPreviewAlignment();
 
         var t = ThemeStore.Active;
         LinkPreviewText.Inlines.Clear();
@@ -791,6 +811,58 @@ public sealed partial class MainWindow : Window
         }
         LinkPreviewBar.Visibility = Visibility.Visible;
     }
+
+    private void UpdateLinkPreviewAlignment()
+    {
+        double w = ReaderPaneGrid.ActualWidth;
+        double h = ReaderPaneGrid.ActualHeight;
+        bool inBottomLeft = _hasReaderPointer
+            && h > 0
+            && w > 0
+            && _readerPointerY > h - 72
+            && _readerPointerX < w * 0.6;
+        var desired = inBottomLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        if (LinkPreviewBar.HorizontalAlignment != desired)
+        {
+            LinkPreviewBar.HorizontalAlignment = desired;
+        }
+    }
+
+    private void TrySampleReaderCursorPosition()
+    {
+        if (ReaderPaneGrid.XamlRoot is null) return;
+        if (!GetCursorPos(out var pt)) return;
+        IntPtr hwnd = WindowNative.GetWindowHandle(this);
+        if (hwnd == IntPtr.Zero || !ScreenToClient(hwnd, ref pt)) return;
+
+        double scale = ReaderPaneGrid.XamlRoot.RasterizationScale;
+        if (scale <= 0) scale = 1.0;
+
+        var origin = ReaderPaneGrid.TransformToVisual(null).TransformPoint(default);
+        double x = pt.X / scale - origin.X;
+        double y = pt.Y / scale - origin.Y;
+        if (x >= 0 && y >= 0 && x <= ReaderPaneGrid.ActualWidth && y <= ReaderPaneGrid.ActualHeight)
+        {
+            _readerPointerX = x;
+            _readerPointerY = y;
+            _hasReaderPointer = true;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint lpPoint);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ScreenToClient(IntPtr hWnd, ref NativePoint lpPoint);
 
     private void OnComposeClosed()
     {

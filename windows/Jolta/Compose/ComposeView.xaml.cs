@@ -50,6 +50,30 @@ public sealed partial class ComposeView : UserControl
     private readonly Dictionary<string, string> _attachmentSizes = new(StringComparer.OrdinalIgnoreCase);
     private int _sizeLookupSeq;
 
+    // Inline Write with AI (Ctrl+J) state
+    private enum AiWriterState
+    {
+        Closed,
+        Asking,
+        Working,
+        Done,
+        NotSetUp,
+        Failed,
+    }
+
+    private AiWriterState _aiState = AiWriterState.Closed;
+    private AiPhase _aiPhase = AiPhase.Starting;
+    private AiTask? _aiTask;
+    private long _aiRunId;
+    private string? _aiOriginalBody;
+    private string? _aiLastBody;
+    private string? _aiLastInstruction;
+    private string _aiModelLabel = "";
+    private string _aiErrorMessage = "";
+    private bool _unloaded;
+
+    private bool IsAiWriterOpen => _aiState != AiWriterState.Closed;
+
     private enum ResumeField
     {
         None,
@@ -92,6 +116,8 @@ public sealed partial class ComposeView : UserControl
         WireRecipientChipInput(ToChipInput, ToRow);
         WireRecipientChipInput(CcChipInput, CcRow);
         WireRecipientChipInput(BccChipInput, BccRow);
+
+        Unloaded += OnUnloaded;
     }
 
     private void WireRecipientChipInput(RecipientChipInput chipInput, Grid row)
@@ -148,6 +174,7 @@ public sealed partial class ComposeView : UserControl
         }
 
         _autosaveTimer?.Stop();
+        CloseAiWriter(focusBody: false);
         HideAllSuggestions();
 
         var t = _themeStore?.Active ?? GraphiteTheme.Dark;
@@ -268,6 +295,7 @@ public sealed partial class ComposeView : UserControl
         }
 
         _autosaveTimer?.Stop();
+        CloseAiWriter(focusBody: false);
         HideAllSuggestions();
         CommitAllPendingRecipients();
         SyncFieldsToDraft();
@@ -482,6 +510,11 @@ public sealed partial class ComposeView : UserControl
                     _ = AttachFilesAsync();
                     return true;
 
+                case VirtualKey.J when !shift:
+                    e.Handled = true;
+                    TriggerWriteWithAi();
+                    return true;
+
                 case VirtualKey.B when !shift && IsBodyFocused:
                     e.Handled = true;
                     RunBodyFormat(core => _bridge.ToggleBold(BodyRichEditBox, core));
@@ -544,6 +577,12 @@ public sealed partial class ComposeView : UserControl
         {
             if (_openFlyoutCount > 0)
             {
+                return true;
+            }
+            if (IsAiWriterOpen)
+            {
+                e.Handled = true;
+                HandleAiWriterEscape();
                 return true;
             }
             e.Handled = true;
@@ -613,18 +652,35 @@ public sealed partial class ComposeView : UserControl
         ToolbarDivider2.Background = t.LineBrush;
         ToolbarDivider3.Background = t.LineBrush;
         ToolbarDivider4.Background = t.LineBrush;
+        ToolbarDivider5.Background = t.LineBrush;
 
         foreach (var btn in new[]
         {
             BoldButton, ItalicButton, UnderlineButton, StrikeButton,
             ColorButton, HighlightButton, HeadingButton, LinkButton,
             BulletButton, NumberedButton, QuoteButton, ClearFormatButton,
-            InlineImageButton, SnippetButton, AttachButton,
+            InlineImageButton, SnippetButton, AttachButton, AiWriteButton,
         })
         {
             btn.Background = t.TransparentBrush;
             btn.Foreground = t.Text2Brush;
         }
+        SetToolbarButtonActive(AiWriteButton, IsAiWriterOpen, t);
+
+        AiWriterBar.Background = t.RaiseBrush;
+        AiWriterBar.BorderBrush = t.LineBrush;
+        AiWriterIcon.Foreground = t.Text2Brush;
+        StyleBorderlessTextBox(AiPromptBox, t);
+        AiWorkingRing.Foreground = t.Text2Brush;
+        AiStatusText.Foreground = _aiState == AiWriterState.Failed ? t.DangerTextBrush : t.Text3Brush;
+        StyleAiPrimaryButton(AiWriteSubmitButton, t);
+        StyleAiPrimaryButton(AiKeepButton, t);
+        StyleSecondaryButton(AiStopButton, t);
+        StyleSecondaryButton(AiTryAgainButton, t);
+        StyleSecondaryButton(AiUndoButton, t);
+        StyleSecondaryButton(AiOpenSettingsButton, t);
+        AiCloseButton.Background = t.TransparentBrush;
+        AiCloseButton.Foreground = t.Text3Brush;
 
         ErrorBanner.Background = t.RaiseBrush;
         ErrorBanner.BorderBrush = t.DangerBrush;
@@ -724,6 +780,19 @@ public sealed partial class ComposeView : UserControl
         btn.Background = t.RaiseBrush;
         btn.BorderBrush = t.LineBrush;
         btn.Foreground = t.Text2Brush;
+    }
+
+    private static void StyleAiPrimaryButton(Button btn, GraphiteTheme t)
+    {
+        btn.Background = t.TextBrush;
+        btn.BorderBrush = t.TextBrush;
+        btn.Foreground = t.BgBrush;
+        btn.Resources["ButtonBackground"] = t.TextBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = t.TextBrush;
+        btn.Resources["ButtonBackgroundPressed"] = t.TextBrush;
+        btn.Resources["ButtonForeground"] = t.BgBrush;
+        btn.Resources["ButtonForegroundPointerOver"] = t.BgBrush;
+        btn.Resources["ButtonForegroundPressed"] = t.BgBrush;
     }
 
     private void ApplyRemindButtonTheme(GraphiteTheme t)
@@ -937,6 +1006,7 @@ public sealed partial class ComposeView : UserControl
     private void CloseInternal()
     {
         _autosaveTimer?.Stop();
+        CloseAiWriter(focusBody: false);
         HideAllSuggestions();
         _draft = null;
         _scheduledAt = null;
@@ -957,6 +1027,7 @@ public sealed partial class ComposeView : UserControl
         if (_model is null || _draft is null) return;
 
         _autosaveTimer?.Stop();
+        DisposeAiTask(cancel: true);
         CommitAllPendingRecipients();
         SyncFieldsToDraft();
         HideError();
@@ -996,6 +1067,7 @@ public sealed partial class ComposeView : UserControl
         if (_model is null || _draft is null) return;
 
         _autosaveTimer?.Stop();
+        CloseAiWriter(focusBody: false);
         SyncFieldsToDraft();
         var discarded = _draft;
 
@@ -1823,6 +1895,11 @@ public sealed partial class ComposeView : UserControl
     private void OnBodyTextChanged(object sender, RoutedEventArgs e)
     {
         if (_suppressSync) return;
+        // Editing a finished AI draft keeps it and dismisses the writer bar, matching macOS.
+        if (_aiState == AiWriterState.Done)
+        {
+            CloseAiWriter(focusBody: false);
+        }
         OnDraftEdited();
         RefreshFormatToolbarState();
     }
@@ -2035,5 +2112,413 @@ public sealed partial class ComposeView : UserControl
         var item = new MenuFlyoutItem { Text = text };
         item.Click += (_, _) => action();
         flyout.Items.Add(item);
+    }
+
+    // MARK: - Inline Write with AI (Ctrl+J)
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _unloaded = true;
+        _autosaveTimer?.Stop();
+        DisposeAiTask(cancel: true);
+    }
+
+    private void TriggerWriteWithAi()
+    {
+        if (_model is null || _draft is null || !IsOpen) return;
+
+        if (_aiState == AiWriterState.Closed)
+        {
+            AiSettingsInfo? settings = TryReadAiSettings();
+            _aiOriginalBody = null;
+            _aiLastBody = null;
+            _aiLastInstruction = null;
+            _aiErrorMessage = "";
+            _aiModelLabel = settings is not null && !string.IsNullOrWhiteSpace(settings.Label) ? settings.Label : "AI";
+            AiPromptBox.Text = "";
+            AiPromptBox.PlaceholderText = _draft.ReplyingTo is not null
+                ? "What should the reply say? Rough notes are fine, or leave blank."
+                : "Say what the message should say, or leave blank to polish your notes…";
+            _aiState = settings?.Provider is null ? AiWriterState.NotSetUp : AiWriterState.Asking;
+            UpdateAiWriterUi();
+            FocusAiPromptBox();
+            return;
+        }
+
+        if (_aiState == AiWriterState.NotSetUp)
+        {
+            AiSettingsInfo? settings = TryReadAiSettings();
+            if (settings?.Provider is not null)
+            {
+                _aiModelLabel = string.IsNullOrWhiteSpace(settings.Label) ? "AI" : settings.Label;
+                _aiState = AiWriterState.Asking;
+                UpdateAiWriterUi();
+            }
+            FocusAiPromptBox();
+            return;
+        }
+
+        if (_aiState == AiWriterState.Asking)
+        {
+            FocusAiPromptBox();
+            return;
+        }
+
+        // Ctrl+J while Done / Failed / Working rewrites from the same instruction.
+        StartAiDraft();
+    }
+
+    private void StartAiDraft()
+    {
+        if (_model is null || _draft is null || !IsOpen) return;
+
+        AiSettingsInfo? settings = TryReadAiSettings();
+        if (settings?.Provider is null)
+        {
+            DisposeAiTask(cancel: true);
+            _aiState = AiWriterState.NotSetUp;
+            _aiErrorMessage = "";
+            UpdateAiWriterUi();
+            return;
+        }
+
+        DisposeAiTask(cancel: true);
+        long runId = ++_aiRunId;
+
+        CommitAllPendingRecipients();
+        SyncFieldsToDraft();
+
+        string baseBody = _aiOriginalBody ?? _draft.Body;
+        _aiOriginalBody = baseBody;
+
+        var request = _draft with { Body = baseBody };
+        string instruction = AiPromptBox.Text ?? "";
+        _aiLastInstruction = instruction;
+        _aiModelLabel = string.IsNullOrWhiteSpace(settings.Label) ? "AI" : settings.Label;
+        _aiPhase = AiPhase.Starting;
+        _aiErrorMessage = "";
+        _aiState = AiWriterState.Working;
+        UpdateAiWriterUi();
+
+        var core = _model.Core;
+        long? accountId = request.AccountId;
+
+        var listener = new ComposeAiListener(
+            DispatcherQueue,
+            onPhase: phase =>
+            {
+                if (_unloaded || runId != _aiRunId || _aiState != AiWriterState.Working || _aiTask is null || !IsOpen) return;
+                _aiPhase = phase;
+                UpdateAiWriterUi();
+            },
+            onText: text =>
+            {
+                if (_unloaded || runId != _aiRunId || _aiState != AiWriterState.Working || _aiTask is null || !IsOpen) return;
+                _aiPhase = AiPhase.Writing;
+                ApplyAiWrittenText(core, baseBody, accountId, text);
+                UpdateAiWriterUi();
+            },
+            onFinish: outcome =>
+            {
+                if (_unloaded || runId != _aiRunId || !IsOpen) return;
+                FinishAiDraft(core, baseBody, accountId, outcome);
+            });
+
+        try
+        {
+            _aiTask = core.DraftMessage(request, instruction, listener);
+        }
+        catch (Exception ex)
+        {
+            _aiTask = null;
+            _aiErrorMessage = ex.Message;
+            _aiState = AiWriterState.Failed;
+            UpdateAiWriterUi();
+        }
+    }
+
+    private void FinishAiDraft(Core core, string baseBody, long? accountId, AiOutcome outcome)
+    {
+        DisposeAiTask(cancel: false);
+
+        switch (outcome)
+        {
+            case AiOutcome.Done done:
+                ApplyAiWrittenText(core, baseBody, accountId, done.Text);
+                if (!string.IsNullOrWhiteSpace(done.Model))
+                {
+                    _aiModelLabel = done.Model;
+                }
+                _aiErrorMessage = "";
+                _aiState = AiWriterState.Done;
+                ScheduleAutosave();
+                break;
+
+            case AiOutcome.NotSetUp:
+                _aiState = AiWriterState.NotSetUp;
+                break;
+
+            case AiOutcome.Cancelled:
+                _aiState = _aiLastBody is null ? AiWriterState.Asking : AiWriterState.Done;
+                break;
+
+            case AiOutcome.NotNeeded:
+                _aiState = AiWriterState.Asking;
+                break;
+
+            case AiOutcome.Failed failed:
+                _aiErrorMessage = failed.Message;
+                _aiState = AiWriterState.Failed;
+                break;
+        }
+
+        UpdateAiWriterUi();
+    }
+
+    private void ApplyAiWrittenText(Core core, string baseBody, long? accountId, string text)
+    {
+        if (_draft is null) return;
+        string updated;
+        try
+        {
+            updated = ComposeHelpers.NormalizeLineEndings(core.WithWritten(baseBody, accountId, text));
+        }
+        catch
+        {
+            return;
+        }
+
+        _aiLastBody = updated;
+        _draft = _draft with { Body = updated };
+
+        _suppressSync = true;
+        try
+        {
+            _bridge.LoadBody(BodyRichEditBox, core, updated, ActiveTheme);
+            _bridge.FocusAfterWritten(BodyRichEditBox, core, updated, accountId);
+        }
+        finally
+        {
+            _suppressSync = false;
+        }
+        RefreshFormatToolbarState();
+    }
+
+    private void StopAiDraft()
+    {
+        _aiRunId++;
+        DisposeAiTask(cancel: true);
+        if (_aiState == AiWriterState.Working)
+        {
+            _aiState = _aiLastBody is null ? AiWriterState.Asking : AiWriterState.Done;
+            UpdateAiWriterUi();
+        }
+    }
+
+    private void UndoAiDraftAndClose()
+    {
+        _aiRunId++;
+        DisposeAiTask(cancel: true);
+
+        if (_aiOriginalBody is { } original && _draft is not null && _model is not null)
+        {
+            _draft = _draft with { Body = original };
+            _suppressSync = true;
+            try
+            {
+                _bridge.LoadBody(BodyRichEditBox, _model.Core, original, ActiveTheme);
+                _bridge.FocusAfterWritten(BodyRichEditBox, _model.Core, original, _draft.AccountId);
+            }
+            finally
+            {
+                _suppressSync = false;
+            }
+            RefreshFormatToolbarState();
+        }
+
+        CloseAiWriter(focusBody: true);
+    }
+
+    private void KeepAiDraftAndClose()
+    {
+        CloseAiWriter(focusBody: true);
+        ScheduleAutosave();
+    }
+
+    private void CloseAiWriter(bool focusBody)
+    {
+        _aiRunId++;
+        DisposeAiTask(cancel: true);
+        _aiOriginalBody = null;
+        _aiLastBody = null;
+        _aiLastInstruction = null;
+        _aiErrorMessage = "";
+        _aiState = AiWriterState.Closed;
+        UpdateAiWriterUi();
+
+        if (focusBody && IsOpen)
+        {
+            BodyRichEditBox.Focus(FocusState.Programmatic);
+            RefreshFormatToolbarState();
+        }
+    }
+
+    private void HandleAiWriterEscape()
+    {
+        switch (_aiState)
+        {
+            case AiWriterState.Working:
+                StopAiDraft();
+                break;
+            case AiWriterState.Done:
+                UndoAiDraftAndClose();
+                break;
+            default:
+                CloseAiWriter(focusBody: true);
+                break;
+        }
+    }
+
+    private void UpdateAiWriterUi()
+    {
+        var t = ActiveTheme;
+        bool open = IsAiWriterOpen;
+        AiWriterBar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        SetToolbarButtonActive(AiWriteButton, open, t);
+
+        if (!open)
+        {
+            AiWorkingRing.IsActive = false;
+            return;
+        }
+
+        bool isWorking = _aiState == AiWriterState.Working;
+        bool isDone = _aiState == AiWriterState.Done;
+        bool isNotSetUp = _aiState == AiWriterState.NotSetUp;
+        bool isFailed = _aiState == AiWriterState.Failed;
+
+        AiWriteSubmitButton.Visibility = !isWorking && !isDone ? Visibility.Visible : Visibility.Collapsed;
+        AiWriteSubmitButton.IsEnabled = !isNotSetUp;
+        AiStopButton.Visibility = isWorking ? Visibility.Visible : Visibility.Collapsed;
+        AiKeepButton.Visibility = isDone ? Visibility.Visible : Visibility.Collapsed;
+        AiTryAgainButton.Visibility = isDone ? Visibility.Visible : Visibility.Collapsed;
+        AiUndoButton.Visibility = isDone ? Visibility.Visible : Visibility.Collapsed;
+        AiCloseButton.Visibility = isWorking ? Visibility.Collapsed : Visibility.Visible;
+
+        string? status = _aiState switch
+        {
+            AiWriterState.Working => FormatAiPhase(_aiPhase, _aiModelLabel),
+            AiWriterState.Done => $"Written by {_aiModelLabel}. Edit it like your own text, or change the instruction and press Enter.",
+            AiWriterState.NotSetUp => "AI not set up — choose a model in Settings › AI.",
+            AiWriterState.Failed => string.IsNullOrWhiteSpace(_aiErrorMessage) ? "Couldn't draft this message." : _aiErrorMessage,
+            _ => null,
+        };
+
+        bool showStatus = !string.IsNullOrEmpty(status);
+        AiStatusRow.Visibility = showStatus ? Visibility.Visible : Visibility.Collapsed;
+        AiWorkingRing.Visibility = isWorking ? Visibility.Visible : Visibility.Collapsed;
+        AiWorkingRing.IsActive = isWorking;
+        AiStatusText.Text = status ?? "";
+        AiStatusText.Foreground = isFailed ? t.DangerTextBrush : t.Text3Brush;
+        AiOpenSettingsButton.Visibility = isNotSetUp ||
+            (isFailed && (_aiErrorMessage.Contains("Settings", StringComparison.OrdinalIgnoreCase) ||
+                          _aiErrorMessage.Contains("key", StringComparison.OrdinalIgnoreCase) ||
+                          _aiErrorMessage.Contains("model", StringComparison.OrdinalIgnoreCase)))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void FocusAiPromptBox()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (IsOpen && IsAiWriterOpen)
+            {
+                AiPromptBox.Focus(FocusState.Programmatic);
+                AiPromptBox.SelectionStart = AiPromptBox.Text.Length;
+            }
+        });
+    }
+
+    private AiSettingsInfo? TryReadAiSettings()
+    {
+        if (_model is null) return null;
+        try { return _model.Core.AiSettings(); }
+        catch { return null; }
+    }
+
+    private void DisposeAiTask(bool cancel)
+    {
+        var task = _aiTask;
+        _aiTask = null;
+        if (task is null) return;
+        if (cancel)
+        {
+            try { task.Cancel(); } catch { }
+        }
+        try { task.Dispose(); } catch { }
+    }
+
+    private static string FormatAiPhase(AiPhase phase, string label) => phase switch
+    {
+        AiPhase.Starting => $"Starting {label}…",
+        AiPhase.Reading => "Reading the conversation…",
+        AiPhase.Writing => "Writing…",
+        _ => "Working…",
+    };
+
+    private void OnAiWriteButtonClick(object sender, RoutedEventArgs e) => TriggerWriteWithAi();
+    private void OnAiWriteSubmitClick(object sender, RoutedEventArgs e) => StartAiDraft();
+    private void OnAiStopClick(object sender, RoutedEventArgs e) => StopAiDraft();
+    private void OnAiKeepClick(object sender, RoutedEventArgs e) => KeepAiDraftAndClose();
+    private void OnAiTryAgainClick(object sender, RoutedEventArgs e) => StartAiDraft();
+    private void OnAiUndoClick(object sender, RoutedEventArgs e) => UndoAiDraftAndClose();
+    private void OnAiCloseClick(object sender, RoutedEventArgs e) => CloseAiWriter(focusBody: true);
+    private void OnAiOpenSettingsClick(object sender, RoutedEventArgs e) => _model?.RequestSettings("ai");
+
+    private void OnAiPromptPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Enter) return;
+        bool ctrl = KeyRouter.IsKeyDown(VirtualKey.Control);
+        bool shift = KeyRouter.IsKeyDown(VirtualKey.Shift);
+        bool alt = KeyRouter.IsKeyDown(VirtualKey.Menu);
+        if (ctrl || shift || alt) return;
+
+        e.Handled = true;
+        if (_aiState == AiWriterState.Done &&
+            string.Equals(AiPromptBox.Text ?? "", _aiLastInstruction ?? "", StringComparison.Ordinal))
+        {
+            KeepAiDraftAndClose();
+            return;
+        }
+
+        if (_aiState != AiWriterState.Working)
+        {
+            StartAiDraft();
+        }
+    }
+
+    private sealed class ComposeAiListener : AiListener
+    {
+        private readonly Microsoft.UI.Dispatching.DispatcherQueue _dispatcher;
+        private readonly Action<AiPhase> _onPhase;
+        private readonly Action<string> _onText;
+        private readonly Action<AiOutcome> _onFinish;
+
+        public ComposeAiListener(
+            Microsoft.UI.Dispatching.DispatcherQueue dispatcher,
+            Action<AiPhase> onPhase,
+            Action<string> onText,
+            Action<AiOutcome> onFinish)
+        {
+            _dispatcher = dispatcher;
+            _onPhase = onPhase;
+            _onText = onText;
+            _onFinish = onFinish;
+        }
+
+        public void OnPhase(AiPhase phase) => _dispatcher.TryEnqueue(() => _onPhase(phase));
+        public void OnText(string text) => _dispatcher.TryEnqueue(() => _onText(text));
+        public void OnFinish(AiOutcome outcome) => _dispatcher.TryEnqueue(() => _onFinish(outcome));
     }
 }
