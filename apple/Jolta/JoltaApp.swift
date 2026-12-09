@@ -63,10 +63,11 @@ struct JoltaApp: App {
             }
             CommandMenu("Format") { FormatMenu() }
             CommandMenu("Message") {
-                ForEach(Array(Command.menu.enumerated()), id: \.offset) { i, group in
+                let replyMode = model?.defaultReply ?? .reply
+                ForEach(Array(Command.menu(defaultReply: replyMode).enumerated()), id: \.offset) { i, group in
                     if i > 0 { Divider() }
                     ForEach(group) { command in
-                        Button(command.menuTitle) { model?.run(command) }
+                        Button(command.menuTitle(defaultReply: replyMode)) { model?.run(command) }
                             .disabled(model?.offers(command) != true)
                     }
                 }

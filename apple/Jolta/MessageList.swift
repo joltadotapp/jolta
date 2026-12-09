@@ -304,7 +304,10 @@ struct MessageList: NSViewRepresentable {
                 .button(Command.move.title) { pick(.move) },
                 .button(Command.label.title) { pick(.label) },
                 .divider,
-                .button(Command.reply.title) { model.reply(.reply, threadID: r.threadId) },
+                .button(model.defaultReply.buttonTitle) { model.reply(model.defaultReply.mode, threadID: r.threadId) },
+                .button(model.defaultReply == .replyAll ? "Reply to Sender" : "Reply All") {
+                    model.reply(model.defaultReply == .replyAll ? .reply : .replyAll, threadID: r.threadId)
+                },
             ]
             entries.forEach { menu.addItem($0.menuItem) }
         }
@@ -442,6 +445,12 @@ struct MessageList: NSViewRepresentable {
                 extend(typed == "j" ? 1 : -1, like: event)
                 return true
             }
+            if event.modifierFlags.contains(.shift), typed == "r" {
+                prefix = nil
+                takeKeyboard()
+                model.reply(model.defaultReply == .replyAll ? .reply : .replyAll, threadID: model.cursorRow?.threadId)
+                return true
+            }
             if let started = prefixTime, started.timeIntervalSinceNow < -1.5 { prefix = nil }
             if prefix == nil, typed == "g" {
                 prefix = "g"
@@ -450,6 +459,11 @@ struct MessageList: NSViewRepresentable {
             }
             let after = prefix
             prefix = nil
+            if after == nil, typed == "r" {
+                takeKeyboard()
+                model.reply(model.defaultReply.mode, threadID: model.cursorRow?.threadId)
+                return true
+            }
             guard let command = Command.forKey(typed, after: after) else { return after != nil }
             takeKeyboard()
             switch command {

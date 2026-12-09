@@ -1052,8 +1052,9 @@ struct ReaderColumn: View {
                          iconTint: starred ? Color(Theme.star) : nil) { model.run(.star) }
             if !model.isMultiSelection {
                 Rectangle().fill(Color(Theme.line)).frame(width: 1, height: 16).padding(.horizontal, 2)
-                ActionButton(icon: "arrowshape.turn.up.left", title: "Reply", key: "R", showsTitle: replyTitles) { model.reply(.reply) }
-                ActionButton(icon: "arrowshape.turn.up.left.2", title: "Reply All", key: "A", showsTitle: replyTitles) { model.reply(.replyAll) }
+                ActionButton(icon: model.defaultReply.icon, title: model.defaultReply.buttonTitle, key: "R", showsTitle: replyTitles) {
+                    model.reply(model.defaultReply.mode)
+                }
                 ActionButton(icon: "arrowshape.turn.up.right", title: "Forward", key: "F", showsTitle: replyTitles) { model.reply(.forward) }
             }
         }

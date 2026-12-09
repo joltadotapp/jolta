@@ -123,7 +123,10 @@ struct PaletteView: View {
                 default: c.answer == nil || model.shownInvitation != nil
                 }
             }
-            .map { c in PaletteItem(id: c.rawValue, title: c.title, icon: c.icon, keys: c.keys) { [model] in model.run(c) } }
+            .map { c in
+                PaletteItem(id: c.rawValue, title: c.title(defaultReply: model.defaultReply), icon: c.icon,
+                            keys: c.keys(defaultReply: model.defaultReply)) { [model] in model.run(c) }
+            }
         for s in model.sections {
             out.append(PaletteItem(id: "section-\(s.id)", title: "Show \(s.name)", detail: s.query, icon: "rectangle.split.3x1") { [model] in
                 model.source = .unifiedInbox
@@ -497,7 +500,8 @@ struct HelpView: View {
 
     private var mail: [Entry] {
         shown(Command.allCases.map { c in
-            Entry(id: c.rawValue, keys: c.keys.split(separator: " ").map { KeyCap.shown(String($0)) }, title: c.title)
+            let keys = c.keys(defaultReply: model.defaultReply).split(separator: " ").map { KeyCap.shown(String($0)) }
+            return Entry(id: c.rawValue, keys: keys, title: c.title(defaultReply: model.defaultReply))
         } + [Entry(id: "palette", keys: ["⌘K"], title: "Command Palette"), Entry(id: "new", keys: ["⌘N"], title: "New Message")])
     }
 

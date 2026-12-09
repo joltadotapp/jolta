@@ -27,6 +27,11 @@ final class ReaderPage {
         get { links.onRsvp }
         set { links.onRsvp = newValue }
     }
+    /// Called for a message header's `x-reply:<message>/<mode>` links.
+    var onReply: ((Int64, ReplyMode) -> Void)? {
+        get { links.onReply }
+        set { links.onReply = newValue }
+    }
     /// Called when a message is expanded (true) or collapsed.
     var onToggle: ((Int64, Bool) -> Void)? {
         get { links.onToggle }
@@ -112,6 +117,17 @@ final class ReaderPage {
         let resizing = 0;
         addEventListener("resize", () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(fitAll); });
         document.addEventListener("click", (e) => {
+          const action = e.target.closest?.("a.jolta-action");
+          if (action) {
+            e.preventDefault();
+            e.stopPropagation();
+            const href = action.getAttribute("href") || "";
+            if (href.startsWith("x-reply:")) {
+              const parts = href.slice("x-reply:".length).split("/");
+              if (parts.length === 2) webkit.messageHandlers.reply.postMessage({ id: parts[0], mode: parts[1] });
+            }
+            return;
+          }
           const img = e.target;
           if (!img.matches?.("img.jolta-fit") || img.closest("a[href]")) return;
           const body = img.closest(".jolta-body");
@@ -185,6 +201,7 @@ final class ReaderPage {
         content.add(ToggleMessages(links: links), contentWorld: .defaultClient, name: "toggle")
         content.add(SeenMessages(links: links), contentWorld: .defaultClient, name: "seen")
         content.add(HoverMessages(links: links), contentWorld: .defaultClient, name: "hover")
+        content.add(ReplyMessages(links: links), contentWorld: .defaultClient, name: "reply")
         let menuLinks = MenuLinks()
         content.add(menuLinks, contentWorld: .defaultClient, name: "menu")
 
@@ -626,6 +643,7 @@ private final class LinkActions {
     var onAttachment: ((Int64, UInt32) -> Void)?
     var onSaveAll: ((Int64) -> Void)?
     var onRsvp: ((Int64, String) -> Void)?
+    var onReply: ((Int64, ReplyMode) -> Void)?
     var onToggle: ((Int64, Bool) -> Void)?
     var onSeen: ((Int64) -> Void)?
     var onHover: ((LinkPreview?) -> Void)?
@@ -697,6 +715,32 @@ private final class HoverMessages: NSObject, WKScriptMessageHandler {
         let trailing = body["trailing"] as? Bool ?? false
         let preview = href.isEmpty ? nil : URL(string: href).flatMap { LinkPreview(url: $0, trailing: trailing) }
         MainActor.assumeIsolated { links.onHover?(preview) }
+    }
+}
+
+/// The message header's reply links: `{id, mode}` intercepted before `<summary>` toggles.
+private final class ReplyMessages: NSObject, WKScriptMessageHandler {
+    let links: LinkActions
+
+    init(links: LinkActions) {
+        self.links = links
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let id = (body["id"] as? String).flatMap(Int64.init),
+              let raw = body["mode"] as? String,
+              let mode = Self.mode(raw) else { return }
+        MainActor.assumeIsolated { links.onReply?(id, mode) }
+    }
+
+    static func mode(_ raw: String) -> ReplyMode? {
+        switch raw {
+        case "reply": .reply
+        case "reply-all": .replyAll
+        case "forward": .forward
+        default: nil
+        }
     }
 }
 
@@ -828,6 +872,11 @@ private final class Navigator: NSObject, WKNavigationDelegate, WKUIDelegate {
             let parts = url.absoluteString.dropFirst("x-rsvp:".count).split(separator: "/")
             if parts.count == 2, let message = Int64(parts[0]) {
                 links.onRsvp?(message, String(parts[1]))
+            }
+        case "x-reply":
+            let parts = url.absoluteString.dropFirst("x-reply:".count).split(separator: "/")
+            if parts.count == 2, let message = Int64(parts[0]), let mode = ReplyMessages.mode(String(parts[1])) {
+                links.onReply?(message, mode)
             }
         case "x-join":
             Self.join(url)
@@ -1326,6 +1375,7 @@ struct ReaderView: View {
             reader.onAttachment = onAttachment
             reader.onSaveAll = onSaveAll
             reader.onRsvp = { rsvp($0, $1) }
+            reader.onReply = { model.replyMessage($1, messageID: $0) }
             reader.onToggle = { model.expandedMessages[$0] = $1 }
             reader.onSeen = { seen($0) }
             reader.onHover = { hoveredLink = $0 }
@@ -1394,11 +1444,23 @@ enum ReaderStyle {
     .jolta-sig.jolta-muted { color: var(--tx3); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tx3) 55%, transparent); }
     .jolta-sig.jolta-warn { color: var(--acctx); box-shadow: inset 0 0 0 1px var(--acc); }
     .jolta-snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--tx3); }
+    .jolta-actions { display: none; }
     .jolta-date { color: var(--tx3); font: 11.5px ui-monospace, SFMono-Regular, monospace; }
     .jolta-to { display: none; }
     .jolta-message[open] > summary { height: auto; flex-wrap: wrap; padding-top: 20px; row-gap: 2px; }
     .jolta-message[open] .jolta-from { width: auto; font-size: 13.5px; }
     .jolta-message[open] .jolta-snippet { visibility: hidden; }
+    .jolta-message[open] .jolta-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; margin: -2px 0; opacity: 0; }
+    .jolta-message[open]:hover .jolta-actions, .jolta-message[open] .jolta-actions:focus-within { opacity: 1; }
+    .jolta-action { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px;
+      color: var(--tx3); text-decoration: none; cursor: default; }
+    .jolta-action:hover { background: var(--fill); color: var(--tx); }
+    .jolta-action:focus { outline: none; }
+    .jolta-action:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+    @media (prefers-reduced-motion: no-preference) {
+      .jolta-actions { transition: opacity .16s ease; }
+      .jolta-action { transition: background-color .16s ease, color .16s ease; }
+    }
     .jolta-message[open] .jolta-to { display: block; flex-basis: 100%; color: var(--tx3); font-size: 12.5px;
       overflow: hidden; text-overflow: ellipsis; }
     .jolta-sigline { display: none; }

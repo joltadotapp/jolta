@@ -162,20 +162,40 @@ enum Command: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The keys shown for this command given the user's Default reply setting.
+    func keys(defaultReply: DefaultReply) -> String {
+        switch self {
+        case .reply: defaultReply == .replyAll ? "⇧r" : "r"
+        case .replyAll: defaultReply == .replyAll ? "r" : "a"
+        default: keys
+        }
+    }
+
+    func title(defaultReply: DefaultReply) -> String {
+        switch self {
+        case .reply: defaultReply == .replyAll ? "Reply to Sender" : "Reply"
+        default: title
+        }
+    }
+
     /// The Message menu, a divider between the groups.
-    static let menu: [[Command]] = [
-        [.archive, .trash, .toggleRead, .star, .toggleVIP],
-        [.snooze, .move, .label],
-        [.reply, .replyAll, .forward],
-        [.accept, .maybe, .decline, .propose, .book],
-        [.select, .saveAttachments],
-        [.undo],
-    ]
+    static func menu(defaultReply: DefaultReply) -> [[Command]] {
+        [
+            [.archive, .trash, .toggleRead, .star, .toggleVIP],
+            [.snooze, .move, .label],
+            defaultReply == .replyAll ? [.replyAll, .reply, .forward] : [.reply, .replyAll, .forward],
+            [.accept, .maybe, .decline, .propose, .book],
+            [.select, .saveAttachments],
+            [.undo],
+        ]
+    }
 
     /// Its menu item's title. The key is part of the title and not the
     /// item's key equivalent: one without ⌘ can fire while a text field has
     /// the keyboard, and the key router already runs these keys.
-    var menuTitle: String { "\(title)  (\(KeyCap.shown(keys)))" }
+    func menuTitle(defaultReply: DefaultReply) -> String {
+        "\(title(defaultReply: defaultReply))  (\(KeyCap.shown(keys(defaultReply: defaultReply))))"
+    }
 
     static func forKey(_ typed: String, after prefix: String?) -> Command? {
         let sequence = prefix.map { "\($0) \(typed)" } ?? typed

@@ -80,6 +80,11 @@ final class AppModel {
     var markRead = MarkRead(rawValue: UserDefaults.standard.string(forKey: AppModel.key("MarkRead")) ?? "") ?? .afterOneSecond {
         didSet { UserDefaults.standard.set(markRead.rawValue, forKey: Self.key("MarkRead")) }
     }
+    /// Whether R, the toolbar Reply button and notification replies answer the
+    /// sender alone or everyone on the message.
+    var defaultReply = DefaultReply(rawValue: UserDefaults.standard.string(forKey: AppModel.key("DefaultReply")) ?? "") ?? .reply {
+        didSet { UserDefaults.standard.set(defaultReply.rawValue, forKey: Self.key("DefaultReply")) }
+    }
     /// The sidebar is folded away (⌃⌘S), in mail and in the calendar.
     var sidebarCollapsed = UserDefaults.standard.bool(forKey: AppModel.key("SidebarCollapsed")) {
         didSet { UserDefaults.standard.set(sidebarCollapsed, forKey: Self.key("SidebarCollapsed")) }
@@ -442,7 +447,7 @@ final class AppModel {
             self?.mode = .mail
             self?.source = .unifiedInbox
             self?.open(threadID: threadID)
-            self?.reply(.reply, threadID: threadID)
+            self?.reply(self?.defaultReply.mode ?? .reply, threadID: threadID)
         }
         notifier.onAction = { [weak self] id, action in self?.noticeAction(id: id, action: action) }
         startCalendar()
@@ -499,7 +504,7 @@ final class AppModel {
             if defaults.string(forKey: "JoltaAction") == "reply" {
                 Task {
                     try? await Task.sleep(for: .seconds(2))
-                    reply(.reply, threadID: first.threadId)
+                    reply(defaultReply.mode, threadID: first.threadId)
                 }
             }
             if let name = defaults.string(forKey: "JoltaAction"), let action = actions[name] {
@@ -1149,6 +1154,18 @@ final class AppModel {
         }
     }
 
+    /// A reply, reply-all or forward of one specific message in the open conversation.
+    func replyMessage(_ mode: ReplyMode, messageID: Int64) {
+        let offset = Int32(TimeZone.current.secondsFromGMT())
+        Task {
+            do {
+                openCompose(try await core.replyMessageCompose(messageId: messageID, mode: mode, utcOffset: offset))
+            } catch {
+                show(Toast(text: "\(error)", undo: nil))
+            }
+        }
+    }
+
     /// Sends the message being written now (after the undo window) or at
     /// `at`, with the reminder chosen for it, if any.
     func sendCompose(at: Int64? = nil, label: String? = nil) {
@@ -1753,6 +1770,40 @@ enum MarkRead: String, CaseIterable {
         case .afterOneSecond: "After 1 second"
         case .afterFiveSeconds: "After 5 seconds"
         case .never: "Never"
+        }
+    }
+}
+
+/// Settings › General › Writing. Whether R, the toolbar Reply button and a
+/// notification's Reply answer the sender alone or everyone on the message.
+enum DefaultReply: String, CaseIterable {
+    case reply, replyAll
+
+    var mode: ReplyMode {
+        switch self {
+        case .reply: .reply
+        case .replyAll: .replyAll
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .reply: "Reply to sender"
+        case .replyAll: "Reply to all"
+        }
+    }
+
+    var buttonTitle: String {
+        switch self {
+        case .reply: "Reply"
+        case .replyAll: "Reply All"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .reply: "arrowshape.turn.up.left"
+        case .replyAll: "arrowshape.turn.up.left.2"
         }
     }
 }

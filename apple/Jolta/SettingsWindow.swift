@@ -52,8 +52,8 @@ struct SettingsView: View {
         return [
             (nil, [
                 Item(page: .general, title: "General", icon: "gearshape",
-                     rows: ["Notifications", "Notify me about", "Play a sound", "Dock badge", "Reading", "Mark as read", "Writing", "New messages from", "Suggest people from Contacts"],
-                     keywords: "banners new mail vip important unread read seen menu bar time sensitive focus address suggestions autocomplete default sender"),
+                     rows: ["Notifications", "Notify me about", "Play a sound", "Dock badge", "Reading", "Mark as read", "Writing", "New messages from", "Default reply", "Suggest people from Contacts"],
+                     keywords: "banners new mail vip important unread read seen menu bar time sensitive focus address suggestions autocomplete default sender reply all"),
                 Item(page: .appearance, title: "Appearance", icon: "paintpalette",
                      rows: ["Theme", "Match macOS", "Always use one theme", "Light", "Dark"],
                      keywords: "themes mode graphite omarchy colors"),
@@ -588,6 +588,14 @@ struct GeneralSettings: View {
             }
             SettingsSection("Writing", footer: "Jolta suggests people you've written to or replied to as you type in To, Cc and Bcc, the most frequent and recent first. Hover over a suggestion and click × to stop suggesting it.") {
                 DefaultSenderRow(model: model)
+                SettingsRow(title: "Default reply",
+                            detail: "What R, the toolbar button and notification replies do. Press ⇧R to reply to the sender only when set to Reply to all.") {
+                    Picker("Default reply", selection: Binding(get: { model.defaultReply }, set: { model.defaultReply = $0 })) {
+                        ForEach(DefaultReply.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .settingsMenu()
+                    .accessibilityIdentifier("default-reply")
+                }
                 SettingsRow(title: "Suggest people from Contacts",
                             detail: contactsRefused
                                 ? "Jolta can't read Contacts. Allow it in System Settings › Privacy & Security › Contacts."

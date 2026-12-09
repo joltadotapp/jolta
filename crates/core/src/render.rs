@@ -653,9 +653,17 @@ pub fn render_thread(messages: &[MessageView], app_css: &str) -> Rendered {
         css.push_str(&dark_attribute_rules(&clean, &scope));
         // Outside the body, so the message's own styles never reach it.
         let cards: String = m.cards.iter().map(invitation::card).collect();
+        let actions = format!(
+            "<span class=\"jolta-actions\">\
+             <a class=\"jolta-action\" href=\"x-reply:{id}/reply\" title=\"Reply to this message\" aria-label=\"Reply to this message\">{REPLY_ICON}</a>\
+             <a class=\"jolta-action\" href=\"x-reply:{id}/reply-all\" title=\"Reply all to this message\" aria-label=\"Reply all to this message\">{REPLY_ALL_ICON}</a>\
+             <a class=\"jolta-action\" href=\"x-reply:{id}/forward\" title=\"Forward this message\" aria-label=\"Forward this message\">{FORWARD_ICON}</a>\
+             </span>",
+            id = m.id
+        );
         body.push_str(&format!(
             "<details class=\"jolta-message\"{open}><summary><span class=\"jolta-from\">{from}</span>{vip}{chip}\
-             <span class=\"jolta-snippet\">{snippet}</span>{clip}<span class=\"jolta-date\">{date}</span>\
+             <span class=\"jolta-snippet\">{snippet}</span>{clip}{actions}<span class=\"jolta-date\">{date}</span>\
              <div class=\"jolta-to\">to {to}</div>{sigline}</summary>{cards}<div class=\"jolta-body{layout}\" id=\"m{id}\">{clean}</div></details>",
             open = if m.open { " open" } else { "" },
             from = escape(m.from),
@@ -702,6 +710,18 @@ fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.3\" stroke-linejoin=\"rou
 const CLIP: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"11\" height=\"11\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">\
 <path d=\"M13.5 7.5 8 13a3.5 3.5 0 0 1-5-5l6-6a2.3 2.3 0 0 1 3.3 3.3l-6 6a1.1 1.1 0 0 1-1.6-1.6L10 4.4\" fill=\"none\" \
 stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\"/></svg>";
+
+const REPLY_ICON: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">\
+<path d=\"M6.5 4 2.5 8l4 4M2.5 8H10a3.5 3.5 0 0 1 3.5 3.5V13\" fill=\"none\" \
+stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
+
+const REPLY_ALL_ICON: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">\
+<path d=\"M5 4 1.5 8 5 12M8.5 4 5 8l3.5 4M5 8h5.5a3.5 3.5 0 0 1 3.5 3.5V13\" fill=\"none\" \
+stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
+
+const FORWARD_ICON: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">\
+<path d=\"M9.5 4 13.5 8l-4 4M13.5 8H6a3.5 3.5 0 0 0-3.5 3.5V13\" fill=\"none\" \
+stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
 
 /// The attachments the reader lists for a message: every one except images
 /// its text already shows inline, and calendar parts that aren't `.ics`

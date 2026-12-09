@@ -1456,21 +1456,19 @@ impl Core {
         self.runtime
             .spawn(async move {
                 let message = jolta.store.read_async(move |c| compose::reply_target(c, ThreadId(thread_id))).await?;
-                let raw = jolta_core::imap::message_source(&jolta, message).await?;
-                let kind = match mode {
-                    ReplyMode::Reply => ReplyKind::Reply,
-                    ReplyMode::ReplyAll => ReplyKind::ReplyAll,
-                    ReplyMode::Forward => ReplyKind::Forward,
-                };
-                let raw = Arc::new(raw);
-                let source = raw.clone();
-                let mut c = jolta.store.read_async(move |c| compose::reply(c, message, &source, kind, utc_offset)).await?;
-                if kind == ReplyKind::Forward {
-                    let dir = jolta.data_dir.join("forwards").join(message.0.to_string());
-                    c.attachments = compose::forward_attachments(&raw, &dir)?;
-                }
-                Ok::<_, jolta_core::Error>(c)
+                compose_for_message(&jolta, message, mode, utc_offset).await
             })
+            .await
+            .map_err(|e| CoreError::Failed { message: e.to_string() })?
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    /// A reply, reply-all or forward of one specific message in a conversation.
+    pub async fn reply_message_compose(&self, message_id: i64, mode: ReplyMode, utc_offset: i32) -> Result<ComposeData> {
+        let jolta = self.jolta.clone();
+        self.runtime
+            .spawn(async move { compose_for_message(&jolta, MessageId(message_id), mode, utc_offset).await })
             .await
             .map_err(|e| CoreError::Failed { message: e.to_string() })?
             .map(Into::into)
@@ -2025,4 +2023,21 @@ impl Drop for Core {
         );
         rt.shutdown_background();
     }
+}
+
+async fn compose_for_message(jolta: &Jolta, message: MessageId, mode: ReplyMode, utc_offset: i32) -> jolta_core::Result<compose::Compose> {
+    let raw = jolta_core::imap::message_source(jolta, message).await?;
+    let kind = match mode {
+        ReplyMode::Reply => ReplyKind::Reply,
+        ReplyMode::ReplyAll => ReplyKind::ReplyAll,
+        ReplyMode::Forward => ReplyKind::Forward,
+    };
+    let raw = Arc::new(raw);
+    let source = raw.clone();
+    let mut c = jolta.store.read_async(move |c| compose::reply(c, message, &source, kind, utc_offset)).await?;
+    if kind == ReplyKind::Forward {
+        let dir = jolta.data_dir.join("forwards").join(message.0.to_string());
+        c.attachments = compose::forward_attachments(&raw, &dir)?;
+    }
+    Ok(c)
 }

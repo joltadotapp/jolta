@@ -36,6 +36,12 @@ fn reply_threads_correctly() {
     assert_eq!(reply.in_reply_to, Some(bare(&thanks)));
     assert_eq!(reply.references, [bare(&ask), bare(&answer), bare(&thanks)]);
     assert!(reply.body.contains("> Thanks a lot!"), "the reply quotes the message it answers");
+
+    let earlier = block_on(app.core.reply_message_compose(first.0, ReplyMode::Reply, 3600)).unwrap();
+    assert_eq!(earlier.in_reply_to, Some(bare(&ask)));
+    assert_eq!(earlier.references, [bare(&ask)]);
+    assert!(earlier.body.contains("> Can you send them?"), "replying to an earlier message quotes that message");
+    assert!(!earlier.body.contains("Thanks a lot!"), "and not the newest one");
 }
 
 /// Reply all leaves out the user's own address and lists each other person
