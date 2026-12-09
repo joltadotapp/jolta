@@ -1,35 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Jolta Windows 11 MSIX Package Manifest Template (W6 Packaging Prep)
-  ===================================================================
-  This template is NOT consumed during unpackaged development builds
-  (Jolta.csproj currently sets <WindowsPackageType>None</WindowsPackageType>).
+  Jolta Windows 11 MSIX Package Manifest Template
+  ===============================================
+  Rendered by scripts/release.ps1 into AppxManifest.xml in the MSIX staging directory,
+  substituting:
+    {{VERSION}}                4-part MSIX version, e.g. 0.7.12.0
+    {{ARCH}}                   Target architecture: arm64 or x64
+    {{PUBLISHER}}              Certificate Subject DN matching your code-signing cert
+                               (e.g. CN=Jolta)
+    {{TOAST_ACTIVATOR_CLSID}}  Stable lowercase GUID for AppNotification COM activation
+                               (e.g. 4b9e6c8a-2f10-4f7c-9e2a-6d7a0c1b4e11)
 
-  W6 packaging steps:
-    1. Render this template to windows/Jolta/Package.appxmanifest, substituting:
-         {{VERSION}}                4-part MSIX version, e.g. 0.1.0.0
-         {{ARCH}}                   Target architecture: arm64 or x64
-         {{PUBLISHER}}              Certificate subject DN matching your code-signing
-                                    cert (e.g. CN=Jolta Dev for local sideloading)
-         {{TOAST_ACTIVATOR_CLSID}}  Stable lowercase GUID for AppNotification COM activation
-                                    (e.g. 4b9e6c8a-2f10-4f7c-9e2a-6d7a0c1b4e11)
-    2. In Jolta.csproj (or a packaging profile), switch:
-         <WindowsPackageType>MSIX</WindowsPackageType>
-         <EnableMsixTooling>true</EnableMsixTooling>
-       and include visual assets under windows/Jolta/Assets/ (StoreLogo.png,
-       Square44x44Logo.png, Square150x150Logo.png, Wide310x150Logo.png, SplashScreen.png).
-    3. Bundle the Rust helper binaries into the MSIX payload:
-         - bin/jolta.exe      (crates/cli — kept in bin/ so it does not collide with
-                               Jolta.exe on case-insensitive NTFS, exposed via AppExecutionAlias)
-         - bin/jolta-mcp.exe  (crates/mcp-bridge — exposed via AppExecutionAlias for MCP hosts)
-    4. Sign the resulting .msix with signtool.exe using the certificate whose Subject
-       matches {{PUBLISHER}}, then sideload with Add-AppxPackage.
+  Bundled Rust helpers staged alongside Jolta.exe:
+    - jolta_ffi.dll    (crates/ffi — loaded via P/Invoke by JoltaFFI)
+    - jolta-ai.exe     (crates/ai-helper — staged next to Jolta.exe for local Gemma 4
+                        inference, plus any ggml-*.dll if present)
+    - jolta-mcp.exe    (crates/mcp-bridge — staged next to Jolta.exe so Settings can locate
+                        it directly, and exposed on PATH via AppExecutionAlias)
+    - bin\jolta.exe    (crates/cli — kept in bin\ so it does not collide with Jolta.exe on
+                        case-insensitive NTFS, exposed on PATH via AppExecutionAlias)
+
+  Visual assets live under windows/Jolta/Assets/:
+    StoreLogo.png, Square44x44Logo.png (+ targetsize-24/48 altform-unplated),
+    Square150x150Logo.png, Wide310x150Logo.png, SplashScreen.png, BadgeLogo.png, jolta.ico.
 
   Once packaged with this manifest:
     - WindowsNotifier.IsPackaged returns true.
     - Windows.UI.Notifications.BadgeUpdateManager renders native taskbar count badges.
     - AppNotificationManager uses the declared COM activator below so clicking a toast
       cold-launches Jolta.exe via the Windows App SDK AppNotification activation argument.
+    - Windows registers Jolta as a mailto: handler.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -81,7 +81,8 @@
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
-        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+        <uap:LockScreen Notification="badge" BadgeLogo="Assets\BadgeLogo.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#111111" />
       </uap:VisualElements>
 
       <Extensions>
@@ -109,14 +110,12 @@
             ToastActivatorCLSID="{{TOAST_ACTIVATOR_CLSID}}" />
         </desktop:Extension>
 
-        <!--
-          Optional W6 protocol handler: uncomment to register Jolta as a Windows mailto: client.
+        <!-- Register Jolta as a Windows mailto: email handler -->
         <uap:Extension Category="windows.protocol">
           <uap:Protocol Name="mailto">
             <uap:DisplayName>Jolta Mail</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>
-        -->
       </Extensions>
     </Application>
 
@@ -150,12 +149,13 @@
 
     <!--
       Bundled Rust MCP stdio bridge (crates/mcp-bridge):
-      Placed in bin\jolta-mcp.exe inside the package payload and exposed via AppExecutionAlias
-      so local MCP hosts can launch `jolta-mcp.exe` without hardcoding a versioned package path.
+      Placed at the package root next to Jolta.exe (matching SettingsWindow's helper path)
+      and exposed via AppExecutionAlias so local MCP hosts can launch `jolta-mcp.exe`
+      without hardcoding a versioned package path.
     -->
     <Application
       Id="JoltaMcp"
-      Executable="bin\jolta-mcp.exe"
+      Executable="jolta-mcp.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="Jolta MCP Bridge"
@@ -167,7 +167,7 @@
       <Extensions>
         <uap5:Extension
           Category="windows.appExecutionAlias"
-          Executable="bin\jolta-mcp.exe"
+          Executable="jolta-mcp.exe"
           EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias>
             <uap5:ExecutionAlias Alias="jolta-mcp.exe" />

@@ -23,6 +23,7 @@ public sealed class TrayIconController : IDisposable
     private const uint WmNull = 0x0000;
     private const uint WmClose = 0x0010;
     private const uint WmContextMenu = 0x007B;
+    private const uint WmSetIcon = 0x0080;
     private const uint WmLButtonUp = 0x0202;
     private const uint WmLButtonDblClk = 0x0203;
     private const uint WmRButtonUp = 0x0205;
@@ -50,8 +51,13 @@ public sealed class TrayIconController : IDisposable
 
     private const uint ImageIcon = 1;
     private const uint LrLoadFromFile = 0x00000010;
+    private const int SmCxIcon = 11;
+    private const int SmCyIcon = 12;
     private const int SmCxSmIcon = 49;
     private const int SmCySmIcon = 50;
+
+    private static readonly IntPtr IconSmall = IntPtr.Zero;
+    private static readonly IntPtr IconBig = new(1);
 
     private const uint CmdOpen = 1001;
     private const uint CmdSyncNow = 1002;
@@ -72,6 +78,9 @@ public sealed class TrayIconController : IDisposable
     private IntPtr _messageHwnd;
     private IntPtr _hIcon;
     private bool _ownsIcon;
+    private IntPtr _windowSmallIcon;
+    private IntPtr _windowBigIcon;
+    private bool _windowIconApplied;
     private uint _taskbarCreatedMsg;
     private string _tooltip = "Jolta";
     private bool _iconAdded;
@@ -121,8 +130,9 @@ public sealed class TrayIconController : IDisposable
     }
 
     /// <summary>
-    /// Creates the hidden Win32 callback window and adds the Jolta icon to the system tray.
-    /// Safe to call repeatedly; fails silently if the notification area is unavailable.
+    /// Creates the hidden Win32 callback window, applies the Jolta icon to the main window,
+    /// and adds the Jolta icon to the system tray. Safe to call repeatedly; fails silently
+    /// if the notification area is unavailable.
     /// </summary>
     public void Start()
     {
@@ -131,6 +141,8 @@ public sealed class TrayIconController : IDisposable
 
         try
         {
+            ApplyWindowIcon();
+
             _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
             CreateMessageWindow();
             if (_messageHwnd == IntPtr.Zero) return;
@@ -141,6 +153,75 @@ public sealed class TrayIconController : IDisposable
         catch
         {
             // Never crash startup if the shell tray is unavailable (e.g., headless CI).
+        }
+    }
+
+    /// <summary>
+    /// Applies <c>Assets\jolta.ico</c> to the main window's title bar, taskbar, and Alt-Tab
+    /// switcher via <see cref="AppWindow.SetIcon(string)"/> (falling back to Win32
+    /// <c>WM_SETICON</c> small/big icons). Leaves the current default icon untouched if the
+    /// asset file is missing.
+    /// </summary>
+    public void ApplyWindowIcon()
+    {
+        if (_disposed || _windowIconApplied) return;
+
+        string? iconPath = ResolveIconPath();
+        if (iconPath is null) return;
+
+        bool applied = false;
+        if (_appWindow is not null)
+        {
+            try
+            {
+                _appWindow.SetIcon(iconPath);
+                applied = true;
+            }
+            catch
+            {
+                // Fall back to Win32 WM_SETICON below.
+            }
+        }
+
+        if (!applied && _mainHwnd != IntPtr.Zero)
+        {
+            try
+            {
+                int smCx = GetSystemMetrics(SmCxSmIcon);
+                int smCy = GetSystemMetrics(SmCySmIcon);
+                if (smCx <= 0) smCx = 16;
+                if (smCy <= 0) smCy = 16;
+
+                int bigCx = GetSystemMetrics(SmCxIcon);
+                int bigCy = GetSystemMetrics(SmCyIcon);
+                if (bigCx <= 0) bigCx = 32;
+                if (bigCy <= 0) bigCy = 32;
+
+                IntPtr smallIcon = LoadImageW(IntPtr.Zero, iconPath, ImageIcon, smCx, smCy, LrLoadFromFile);
+                if (smallIcon != IntPtr.Zero)
+                {
+                    _windowSmallIcon = smallIcon;
+                    SendMessageW(_mainHwnd, WmSetIcon, IconSmall, smallIcon);
+                    applied = true;
+                }
+
+                IntPtr bigIcon = LoadImageW(IntPtr.Zero, iconPath, ImageIcon, bigCx, bigCy, LrLoadFromFile);
+                if (bigIcon != IntPtr.Zero)
+                {
+                    _windowBigIcon = bigIcon;
+                    SendMessageW(_mainHwnd, WmSetIcon, IconBig, bigIcon);
+                    applied = true;
+                }
+            }
+            catch
+            {
+                // Keep the default window icon if Win32 icon assignment fails.
+            }
+        }
+
+        if (applied)
+        {
+            _windowIconApplied = true;
         }
     }
 
@@ -336,6 +417,26 @@ public sealed class TrayIconController : IDisposable
         szInfoTitle = string.Empty,
     };
 
+    private static string? ResolveIconPath()
+    {
+        string baseDir = AppContext.BaseDirectory;
+        string[] iconCandidates =
+        [
+            Path.Combine(baseDir, "Assets", "jolta.ico"),
+            Path.Combine(baseDir, "jolta.ico"),
+        ];
+
+        foreach (var path in iconCandidates)
+        {
+            if (File.Exists(path))
+            {
+                return path;
+            }
+        }
+
+        return null;
+    }
+
     private static (IntPtr Icon, bool OwnsIcon) LoadTrayIcon()
     {
         int cx = GetSystemMetrics(SmCxSmIcon);
@@ -343,17 +444,10 @@ public sealed class TrayIconController : IDisposable
         if (cx <= 0) cx = 16;
         if (cy <= 0) cy = 16;
 
-        string baseDir = AppContext.BaseDirectory;
-        string[] iconCandidates =
-        [
-            Path.Combine(baseDir, "Assets", "Jolta.ico"),
-            Path.Combine(baseDir, "Jolta.ico"),
-        ];
-
-        foreach (var path in iconCandidates)
+        string? iconPath = ResolveIconPath();
+        if (iconPath is not null)
         {
-            if (!File.Exists(path)) continue;
-            IntPtr loaded = LoadImageW(IntPtr.Zero, path, ImageIcon, cx, cy, LrLoadFromFile);
+            IntPtr loaded = LoadImageW(IntPtr.Zero, iconPath, ImageIcon, cx, cy, LrLoadFromFile);
             if (loaded != IntPtr.Zero)
             {
                 return (loaded, true);
@@ -520,6 +614,21 @@ public sealed class TrayIconController : IDisposable
             }
         }
         catch { }
+
+        try
+        {
+            if (_windowSmallIcon != IntPtr.Zero)
+            {
+                DestroyIcon(_windowSmallIcon);
+                _windowSmallIcon = IntPtr.Zero;
+            }
+            if (_windowBigIcon != IntPtr.Zero)
+            {
+                DestroyIcon(_windowBigIcon);
+                _windowBigIcon = IntPtr.Zero;
+            }
+        }
+        catch { }
     }
 
     // MARK: - Win32 P/Invoke
@@ -657,6 +766,9 @@ public sealed class TrayIconController : IDisposable
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll", EntryPoint = "ShowWindow", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
