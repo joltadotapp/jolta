@@ -632,19 +632,106 @@ final class Journeys: XCTestCase {
         XCTAssertTrue(waitUntil { line.frame.width > 150 && line.frame.height < 40 }, "the sentence reads on one line: \(line.frame)")
     }
 
-    /// The reader's toolbar has Reply All, which answers everyone on the
-    /// conversation.
+    /// Settings › General › Default reply switches R and the single toolbar
+    /// Reply button between Reply to sender and Reply to all, while ⇧R answers
+    /// the sender only and each message header offers both directly.
     func testReplyAllFromTheToolbar() throws {
         let app = try launch()
         text(app, "AW: Planning day").click()
         app.typeKey(.return, modifierFlags: [])
-        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 5), "the conversation opens")
-        let button = app.buttons["A"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5), "the toolbar has Reply All")
+        let reader = app.webViews.firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 5), "the conversation opens")
+        XCTAssertFalse(app.buttons["A"].exists, "the toolbar shows one Reply button")
+
+        // With the default (Reply to sender), R replies only to Ann.
+        let button = app.buttons["R"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "the toolbar has Reply")
+        button.click()
+        let to = app.textFields["compose-to"]
+        XCTAssertTrue(to.waitForExistence(timeout: 5), "Reply opens compose")
+        XCTAssertFalse(app.textFields["compose-cc"].exists, "Reply to sender adds no Cc")
+        app.buttons["⌘⌫"].click()
+        XCTAssertTrue(to.waitForNonExistence(timeout: 5))
+
+        // Switch Default reply to Reply to all in Settings › General.
+        app.typeKey(",", modifierFlags: .command)
+        let picker = app.popUpButtons["default-reply"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), "General has Default reply")
+        picker.click()
+        app.menuItems["Reply to all"].click()
+        app.typeKey("w", modifierFlags: .command)
+        addTeardownBlock { @MainActor in
+            app.typeKey(",", modifierFlags: .command)
+            app.popUpButtons["default-reply"].click()
+            app.menuItems["Reply to sender"].click()
+            app.typeKey("w", modifierFlags: .command)
+        }
+
+        // Now the toolbar R button and the R key both reply to everyone.
         button.click()
         let cc = app.textFields["compose-cc"]
-        XCTAssertTrue(cc.waitForExistence(timeout: 5), "the reply shows its Cc")
+        XCTAssertTrue(cc.waitForExistence(timeout: 5), "the toolbar button now replies to all")
         XCTAssertTrue((cc.value as? String)?.contains("carl@test.invalid") == true, "everyone else is on it: \(cc.value ?? "")")
+        app.buttons["⌘⌫"].click()
+        XCTAssertTrue(cc.waitForNonExistence(timeout: 5))
+
+        app.typeKey("r", modifierFlags: [])
+        XCTAssertTrue(cc.waitForExistence(timeout: 5), "R follows Default reply")
+        app.buttons["⌘⌫"].click()
+        XCTAssertTrue(cc.waitForNonExistence(timeout: 5))
+
+        // ⇧R replies to the sender only.
+        app.typeKey("r", modifierFlags: .shift)
+        XCTAssertTrue(to.waitForExistence(timeout: 5), "⇧R opens compose")
+        XCTAssertFalse(cc.exists, "⇧R replies to the sender only")
+        app.buttons["⌘⌫"].click()
+        XCTAssertTrue(to.waitForNonExistence(timeout: 5))
+
+        // Hovering the message reveals Reply to sender directly on the header.
+        let body = reader.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "half an hour")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        body.hover()
+        let headerReply = reader.links.matching(NSPredicate(format: "title == 'Reply to this message' OR label == 'Reply to this message'")).firstMatch
+        XCTAssertTrue(headerReply.waitForExistence(timeout: 5), "the message header offers Reply")
+        headerReply.click()
+        XCTAssertTrue(to.waitForExistence(timeout: 5))
+        XCTAssertFalse(cc.exists, "the header Reply button replies to the sender only")
+    }
+
+    /// Expanding an earlier message in a conversation and clicking its header
+    /// Reply button answers that message rather than the newest one, and keeps
+    /// it expanded.
+    func testReplyToEarlierMessageInThread() throws {
+        let app = try launch()
+        text(app, "Re: Quarterly numbers").click()
+        app.typeKey(.return, modifierFlags: [])
+        let reader = app.webViews.firstMatch
+        let latest = reader.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "thanks a lot")).firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 15), "the conversation opens on its newest message")
+
+        // Expand the first message in the thread.
+        let firstHeader = reader.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Q3 numbers", "Q3 numbers")).firstMatch
+        XCTAssertTrue(firstHeader.waitForExistence(timeout: 5))
+        firstHeader.click()
+        let firstBody = reader.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "before Thursday")).firstMatch
+        XCTAssertTrue(firstBody.waitForExistence(timeout: 5), "the earlier message expands")
+
+        // Hover it and click its own Reply button (the first Reply action in the thread).
+        firstBody.hover()
+        let headerReply = reader.links.matching(NSPredicate(format: "title == 'Reply to this message' OR label == 'Reply to this message'")).element(boundBy: 0)
+        XCTAssertTrue(headerReply.waitForExistence(timeout: 5))
+        headerReply.click()
+
+        let composeBody = app.textViews["compose-body"]
+        XCTAssertTrue(composeBody.waitForExistence(timeout: 5), "clicking the message's Reply opens compose")
+        let text = composeBody.value as? String ?? ""
+        XCTAssertTrue(text.contains("before Thursday"), "quotes the earlier message: \(text)")
+        XCTAssertFalse(text.contains("thanks a lot"), "does not quote the newest message: \(text)")
+
+        // Discarding leaves the earlier message expanded in the reader.
+        app.buttons["⌘⌫"].click()
+        XCTAssertTrue(composeBody.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(firstBody.waitForExistence(timeout: 5), "clicking Reply on the header didn't collapse the message")
     }
 
     /// Esc sets the message being written aside: another conversation opens

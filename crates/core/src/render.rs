@@ -1090,6 +1090,17 @@ input[value^="a"] { background: url(http://evil.test/5) }
         assert!(!out.html.contains("https://bank.invalid"), "{}", out.html);
     }
 
+    /// Each rendered message carries Reply, Reply all and Forward links
+    /// pointing to its own id, so the reader can answer an earlier message.
+    #[test]
+    fn each_message_has_reply_actions() {
+        let raw = "Subject: t\r\nContent-Type: text/plain\r\n\r\nHello\r\n";
+        let out = render_thread(&[view(raw.as_bytes())], "");
+        for action in ["reply", "reply-all", "forward"] {
+            assert!(out.html.contains(&format!("href=\"x-reply:1/{action}\"")), "missing {action}: {}", out.html);
+        }
+    }
+
     fn view(raw: &[u8]) -> MessageView<'_> {
         MessageView { id: 1, from: "a", to: "b", date: "today", snippet: "", raw, open: true, vip: false, protection: &Protection::None, cards: &[] }
     }
