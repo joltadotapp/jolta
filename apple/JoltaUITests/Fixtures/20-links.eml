@@ -10,5 +10,6 @@ Content-Type: text/html; charset=utf-8
 <p>Plain text line above the links.</p>
 <p><a href="https://login.check-security.invalid/verify?id=42" title="https://bank.invalid">Verify your account</a></p>
 <p><a href="https://&#x0430;pple.invalid/signin">Sign in to Apple</a></p>
+<p><a href="https://mybank.invalid@evil-login.invalid/verify/account/details?session=0123456789abcdef0123456789abcdef0123456789abcdef">Long disguised link</a></p>
 <p><a href="mailto:support@shop.invalid?subject=Help">Email support</a></p>
 </body></html>

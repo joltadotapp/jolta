@@ -2469,6 +2469,11 @@ final class Journeys: XCTestCase {
         idn.hover()
         XCTAssertTrue(waitUntil { shown().contains("xn--pple-43d.invalid/signin") }, "keeps punycode visible: \(shown())")
 
+        let longLink = link("Long disguised link")
+        XCTAssertTrue(longLink.waitForExistence(timeout: 5))
+        longLink.hover()
+        XCTAssertTrue(waitUntil { shown().contains("evil-login.invalid") }, "shows real host past userinfo: \(shown())")
+
         let mail = link("Email support")
         XCTAssertTrue(mail.waitForExistence(timeout: 5))
         mail.hover()

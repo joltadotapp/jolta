@@ -504,7 +504,8 @@ fn sanitizer_for(message: Option<(i64, Arc<AtomicU32>)>) -> ammonia::Builder<'st
     b.add_tags(["font", "center", "span", "div", "table", "tbody", "thead", "tfoot", "tr", "td", "th", "caption", "col", "colgroup", "u", "s", "strike"])
         .rm_tags(["img"])
         .add_tags(["img"])
-        .add_generic_attributes(["style", "class", "align", "valign", "bgcolor", "width", "height", "dir", "lang", "title"])
+        .add_generic_attributes(["style", "class", "align", "valign", "bgcolor", "width", "height", "dir", "lang"])
+        .rm_generic_attributes(["title"])
         .add_tag_attributes("img", ["src", "alt", "width", "height", "border"])
         .add_tag_attributes("table", ["border", "cellpadding", "cellspacing", "background"])
         .add_tag_attributes("td", ["colspan", "rowspan", "nowrap", "background"])
@@ -518,6 +519,7 @@ fn sanitizer_for(message: Option<(i64, Arc<AtomicU32>)>) -> ammonia::Builder<'st
         // A page title names a browser tab; ammonia would keep its words as text.
         .add_clean_content_tags(["title"])
         .attribute_filter(move |element, attribute, value| match (element, attribute) {
+            (_, "title") => None,
             (_, "style") => {
                 let filtered = filter_declarations(value);
                 (!filtered.is_empty()).then_some(Cow::Owned(filtered))

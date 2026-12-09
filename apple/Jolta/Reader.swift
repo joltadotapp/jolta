@@ -38,6 +38,11 @@ final class ReaderPage {
         get { links.onSeen }
         set { links.onSeen = newValue }
     }
+    /// Called as the pointer moves onto or off a link the reader opens.
+    var onHover: ((LinkPreview?) -> Void)? {
+        get { links.onHover }
+        set { links.onHover = newValue }
+    }
     /// The context menu's items after Copy, for the page on screen.
     var menuExtras: () -> [MenuEntry] = { [] }
     private let links = LinkActions()
@@ -128,6 +133,33 @@ final class ReaderPage {
           const href = a ? (typeof a.href === "string" ? a.href : a.href.baseVal) : "";
           webkit.messageHandlers.menu.postMessage(href);
         }, true);
+        let hovered = "";
+        let hoverTrailing = false;
+        let pointer = null;
+        const isBottomLeft = (x, y) => y > innerHeight - 52 && x < innerWidth * 0.6;
+        const reportHover = (a, trailing) => {
+          const href = a ? (typeof a.href === "string" ? a.href : a.href.baseVal) : "";
+          const side = Boolean(href && trailing);
+          if (href === hovered && side === hoverTrailing) return;
+          hovered = href;
+          hoverTrailing = side;
+          webkit.messageHandlers.hover.postMessage({ href, trailing: side });
+        };
+        const checkPointer = (e) => {
+          pointer = { x: e.clientX, y: e.clientY };
+          reportHover(e.target.closest?.("a[href]"), isBottomLeft(e.clientX, e.clientY));
+        };
+        document.addEventListener("pointerover", checkPointer, true);
+        document.addEventListener("pointermove", checkPointer, true);
+        document.addEventListener("pointerout", (e) => {
+          if (!e.relatedTarget) { pointer = null; reportHover(null, false); }
+        }, true);
+        window.addEventListener("blur", () => { pointer = null; reportHover(null, false); });
+        document.addEventListener("scroll", () => {
+          if (!pointer) return;
+          const el = document.elementFromPoint(pointer.x, pointer.y);
+          reportHover(el?.closest?.("a[href]"), isBottomLeft(pointer.x, pointer.y));
+        }, { capture: true, passive: true });
         // Wholly in view, or filling the view when taller than it.
         const seen = new IntersectionObserver((entries) => {
           for (const e of entries) {
@@ -152,6 +184,7 @@ final class ReaderPage {
         content.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         content.add(ToggleMessages(links: links), contentWorld: .defaultClient, name: "toggle")
         content.add(SeenMessages(links: links), contentWorld: .defaultClient, name: "seen")
+        content.add(HoverMessages(links: links), contentWorld: .defaultClient, name: "hover")
         let menuLinks = MenuLinks()
         content.add(menuLinks, contentWorld: .defaultClient, name: "menu")
 
@@ -196,6 +229,7 @@ final class ReaderPage {
     func show(html: String, then done: (@MainActor (Bool) -> Void)? = nil) {
         shown = html
         generation += 1
+        links.onHover?(nil)
         var page = html
         // Here rather than in the core's `appCss`: a page loads again, with
         // images, from HTML rendered before the theme last changed.
@@ -594,6 +628,76 @@ private final class LinkActions {
     var onRsvp: ((Int64, String) -> Void)?
     var onToggle: ((Int64, Bool) -> Void)?
     var onSeen: ((Int64) -> Void)?
+    var onHover: ((LinkPreview?) -> Void)?
+}
+
+/// A link hovered in the reader, split so the real destination host stands out
+/// even when userinfo, a long subdomain or a long query tries to hide it.
+struct LinkPreview: Equatable {
+    let url: URL
+    let prefix: String
+    let host: String
+    let suffix: String
+    let trailing: Bool
+
+    init?(url: URL, trailing: Bool = false) {
+        guard Navigator.opens(url) else { return nil }
+        self.url = url
+        self.trailing = trailing
+        let raw = url.absoluteString
+        let scheme = (url.scheme ?? "").lowercased()
+        if scheme == "mailto" {
+            let start = raw.index(raw.startIndex, offsetBy: min(raw.count, "mailto:".count))
+            let rest = raw[start...]
+            if let q = rest.firstIndex(of: "?") {
+                prefix = String(raw[..<start])
+                host = String(raw[start..<q])
+                suffix = String(raw[q...])
+            } else {
+                prefix = String(raw[..<start])
+                host = String(rest)
+                suffix = ""
+            }
+            return
+        }
+        if let schemeEnd = raw.range(of: "://")?.upperBound {
+            let authorityEnd = raw[schemeEnd...].firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? raw.endIndex
+            let authority = raw[schemeEnd..<authorityEnd]
+            let hostStart = authority.lastIndex(of: "@").map { raw.index(after: $0) } ?? schemeEnd
+            let hostPart = raw[hostStart..<authorityEnd]
+            let hostEnd: String.Index
+            if hostPart.first == "[", let close = hostPart.firstIndex(of: "]") {
+                hostEnd = raw.index(after: close)
+            } else {
+                hostEnd = hostPart.firstIndex(of: ":") ?? authorityEnd
+            }
+            if hostStart < hostEnd {
+                prefix = String(raw[..<hostStart])
+                host = String(raw[hostStart..<hostEnd])
+                suffix = String(raw[hostEnd...])
+                return
+            }
+        }
+        prefix = ""
+        host = raw
+        suffix = ""
+    }
+}
+
+/// The hover script's messages: `{href, trailing}` for the link under the pointer.
+private final class HoverMessages: NSObject, WKScriptMessageHandler {
+    let links: LinkActions
+
+    init(links: LinkActions) {
+        self.links = links
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let href = body["href"] as? String else { return }
+        let trailing = body["trailing"] as? Bool ?? false
+        let preview = href.isEmpty ? nil : URL(string: href).flatMap { LinkPreview(url: $0, trailing: trailing) }
+        MainActor.assumeIsolated { links.onHover?(preview) }
+    }
 }
 
 /// The seen script's messages: the id of a new message whose header came into view.
@@ -797,6 +901,8 @@ struct ReaderView: View {
     @State private var findText = ""
     @State private var findMissed = false
     @FocusState private var findFocused: Bool
+    /// The external link the pointer is over in the reader.
+    @State private var hoveredLink: LinkPreview?
 
     /// The messages whose own sender is trusted. An image sender sent every
     /// message with remote images, so trusting it here covers them all.
@@ -892,6 +998,48 @@ struct ReaderView: View {
     private func seen(_ message: Int64) {
         withAnimation(Theme.quick) { model.unseenReplies.removeAll { $0.id == message } }
         model.replyCameIntoView(message)
+    }
+
+    /// Over the reader's foot while the pointer hovers an external link.
+    @ViewBuilder private var linkPreview: some View {
+        if let link = hoveredLink {
+            HStack(spacing: 0) {
+                if !link.prefix.isEmpty {
+                    Text(link.prefix)
+                        .foregroundStyle(Color(Theme.text3))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .layoutPriority(link.prefix.contains("@") ? 1 : 2)
+                }
+                Text(link.host)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color(Theme.text))
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .layoutPriority(3)
+                if !link.suffix.isEmpty {
+                    Text(link.suffix)
+                        .foregroundStyle(Color(Theme.text3))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(0)
+                }
+            }
+            .font(.system(size: Theme.small))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusRow).fill(Color(Theme.raise)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radiusRow).strokeBorder(Color(Theme.line), lineWidth: 1))
+            .menuShadow()
+            .frame(maxWidth: 640, alignment: link.trailing ? .trailing : .leading)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(link.url.absoluteString)
+            .accessibilityIdentifier("reader-link-preview")
+            .transition(.opacity)
+        }
     }
 
     /// Over the reader's foot while replies that arrived are below its view.
@@ -1144,14 +1292,17 @@ struct ReaderView: View {
                     .padding(.bottom, 12)
             }
             ReaderPageView(page: reader, menu: imageMenu)
+                .onHover { if !$0 { hoveredLink = nil } }
                 .overlay(alignment: .topLeading) { rsvpPanel }
                 .overlay(alignment: .topTrailing) { if finding { findBar } }
                 .overlay(alignment: .bottom) { newRepliesPill }
+                .overlay(alignment: hoveredLink?.trailing == true ? .bottomTrailing : .bottomLeading) { linkPreview }
                 .overlay(alignment: .top) { loadFailed }
         }
         .opacity(arriving ? 0 : 1)
         .animation(Theme.quick, value: model.rsvpPanel)
         .animation(Theme.quick, value: finding)
+        .animation(Theme.quick, value: hoveredLink != nil)
         .onChange(of: model.readerScroll.count) { reader.scroll(pages: model.readerScroll.pages) }
         .onChange(of: model.findRequest) {
             finding = true
@@ -1177,6 +1328,7 @@ struct ReaderView: View {
             reader.onRsvp = { rsvp($0, $1) }
             reader.onToggle = { model.expandedMessages[$0] = $1 }
             reader.onSeen = { seen($0) }
+            reader.onHover = { hoveredLink = $0 }
             reader.images.core = core
             render()
             #if DEBUG
