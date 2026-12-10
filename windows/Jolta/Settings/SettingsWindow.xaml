@@ -6,15 +6,16 @@
 
     <Grid x:Name="RootGrid" PreviewKeyDown="OnRootPreviewKeyDown">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="216" />
+            <ColumnDefinition Width="236" />
             <ColumnDefinition Width="1" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- Sidebar -->
+        <!-- Sidebar (236px, grouped & searchable matching macOS SettingsWindow.swift) -->
         <Grid x:Name="SidebarGrid" Grid.Column="0">
             <Grid.RowDefinitions>
-                <RowDefinition Height="42" />
+                <RowDefinition Height="44" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
@@ -28,37 +29,78 @@
                 </StackPanel>
             </Grid>
 
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                          Padding="10,6,10,12">
-                <StackPanel x:Name="NavStack" Spacing="2" />
+            <!-- Search field (Ctrl+F focuses, Esc clears, Up/Down/Enter navigate matches) -->
+            <Border x:Name="SearchBoxBorder" Grid.Row="1" Margin="12,0,12,6" Height="30"
+                    CornerRadius="7" BorderThickness="1" Padding="8,0,6,0">
+                <Grid ColumnSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock x:Name="SearchIconText" Grid.Column="0" Text="&#xE721;"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                               VerticalAlignment="Center" />
+
+                    <TextBox x:Name="SidebarSearchBox" Grid.Column="1" PlaceholderText="Search"
+                             FontSize="12.5" BorderThickness="0" Background="Transparent"
+                             Padding="0" MinHeight="0" MinWidth="0" VerticalAlignment="Center"
+                             TextChanged="OnSidebarSearchTextChanged"
+                             GotFocus="OnSidebarSearchGotFocus"
+                             LostFocus="OnSidebarSearchLostFocus"
+                             PreviewKeyDown="OnSidebarSearchPreviewKeyDown" />
+
+                    <Border x:Name="SearchKeyCap" Grid.Column="2" CornerRadius="4" BorderThickness="1"
+                            Padding="5,1,5,1" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <TextBlock x:Name="SearchKeyCapText" Text="Ctrl+F" FontSize="10.5"
+                                   FontFamily="Cascadia Mono, Consolas" />
+                    </Border>
+
+                    <Button x:Name="SearchClearButton" Grid.Column="2" Visibility="Collapsed"
+                            Width="20" Height="20" Padding="0" BorderThickness="0" Background="Transparent"
+                            CornerRadius="4" VerticalAlignment="Center" ToolTipService.ToolTip="Clear search"
+                            Click="OnSearchClearClick" IsTabStop="False">
+                        <TextBlock x:Name="SearchClearIcon" Text="&#xE711;"
+                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="9" />
+                    </Button>
+                </Grid>
+            </Border>
+
+            <ScrollViewer x:Name="SidebarScrollViewer" Grid.Row="2"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Padding="10,0,10,12" IsTabStop="True" UseSystemFocusVisuals="False"
+                          GotFocus="OnSidebarListGotFocus" LostFocus="OnSidebarListLostFocus">
+                <StackPanel x:Name="NavStack" Spacing="1" />
             </ScrollViewer>
 
-            <Border x:Name="SidebarFooterBorder" Grid.Row="2" Padding="14,10" BorderThickness="0,1,0,0">
+            <Border x:Name="SidebarFooterBorder" Grid.Row="3" Padding="14,10" Visibility="Collapsed">
                 <TextBlock x:Name="SidebarFooterText" FontSize="11" TextWrapping="WrapWholeWords" />
             </Border>
         </Grid>
 
         <Border x:Name="SidebarDivider" Grid.Column="1" />
 
-        <!-- Right Pane: Titlebar Breadcrumb + Page Content -->
+        <!-- Right Pane: Titlebar Breadcrumb + Centered 680px Page Content -->
         <Grid x:Name="ContentHostGrid" Grid.Column="2">
             <Grid.RowDefinitions>
-                <RowDefinition Height="42" />
+                <RowDefinition Height="48" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
             <Grid x:Name="TitleBarGrid" Grid.Row="0" Padding="28,0,148,0" BorderThickness="0,0,0,1">
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <TextBlock x:Name="BreadcrumbRootText" Text="Settings" FontSize="13" VerticalAlignment="Center" />
-                    <TextBlock x:Name="BreadcrumbSlashText" Text="/" FontSize="13" VerticalAlignment="Center" />
-                    <TextBlock x:Name="BreadcrumbPageText" Text="General" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <TextBlock x:Name="BreadcrumbRootText" Text="Settings" FontSize="13.5" VerticalAlignment="Center" />
+                    <TextBlock x:Name="BreadcrumbSlashText" Text="/" FontSize="13.5" VerticalAlignment="Center" />
+                    <TextBlock x:Name="BreadcrumbPageText" Text="General" FontSize="13.5" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                 </StackPanel>
             </Grid>
 
             <ScrollViewer x:Name="PageScrollViewer" Grid.Row="1" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
-                <StackPanel x:Name="PageContainer" MaxWidth="700" HorizontalAlignment="Stretch"
-                            Margin="28,24,28,36" Spacing="22" />
+                <StackPanel x:Name="PageContainer" MaxWidth="680" HorizontalAlignment="Stretch"
+                            Margin="32,28,32,36" Spacing="30" />
             </ScrollViewer>
         </Grid>
     </Grid>
