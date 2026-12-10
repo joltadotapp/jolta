@@ -444,9 +444,9 @@
   function applyDownloadPlatform(winArch) {
     if (!isWindows) return;
     var isArm = winArch === "arm";
-    var primaryHref = isArm ? "/download/Jolta-arm64-portable.zip" : "/download/Jolta-x64-portable.zip";
+    var primaryHref = isArm ? "/download/Jolta-Setup-arm64.exe" : "/download/Jolta-Setup-x64.exe";
     var primaryText = isArm ? "Download for Windows (ARM64)" : "Download for Windows";
-    var otherHref = isArm ? "/download/Jolta-x64-portable.zip" : "/download/Jolta-arm64-portable.zip";
+    var otherHref = isArm ? "/download/Jolta-Setup-x64.exe" : "/download/Jolta-Setup-arm64.exe";
     var otherLabel = isArm ? "x64" : "ARM64";
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-dl="primary"]'), function (btn) {
