@@ -222,13 +222,13 @@ public sealed partial class MainWindow : Window
             };
             _reminderScheduler.Start();
 
-            if (Program.TakePendingNotificationActivation() is { } pendingNotification)
+            Program.AttachNotificationConsumer(args =>
             {
-                if (!_reminderScheduler.TryHandleNotificationActivation(pendingNotification))
+                if (_reminderScheduler?.TryHandleNotificationActivation(args) != true)
                 {
-                    _notifier.HandleActivation(pendingNotification);
+                    _notifier?.HandleActivation(args);
                 }
-            }
+            });
 
             _powerWatcher = new PowerWatcher(DispatcherQueue, () =>
             {
@@ -2882,6 +2882,7 @@ public sealed partial class MainWindow : Window
         FlushTimings();
         _settingsWindow?.Close();
         _powerWatcher?.Dispose();
+        Program.UnregisterAppNotifications();
         _reminderScheduler?.Dispose();
         _notifier?.Dispose();
         _tray?.Dispose();

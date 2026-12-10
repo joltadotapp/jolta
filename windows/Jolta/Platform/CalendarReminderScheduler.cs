@@ -81,7 +81,6 @@ public sealed class CalendarReminderScheduler : IDisposable
     private bool _started;
     private bool _disposed;
     private bool _subscribedToModel;
-    private bool _subscribedToNotifications;
 
     /// <summary>
     /// Raised on the UI dispatcher whenever a calendar reminder fires.
@@ -125,8 +124,6 @@ public sealed class CalendarReminderScheduler : IDisposable
             _model.CoreEventReceived += HandleCoreEvent;
             _subscribedToModel = true;
         }
-
-        TryHookNotificationInvoked();
 
         _ = RefreshCoreAsync(lifecycleToken);
         _ = RunPeriodicRefreshLoopAsync(lifecycleToken);
@@ -581,26 +578,6 @@ public sealed class CalendarReminderScheduler : IDisposable
         }
     }
 
-    private void TryHookNotificationInvoked()
-    {
-        if (_subscribedToNotifications) return;
-        try
-        {
-            if (!AppNotificationManager.IsSupported()) return;
-            AppNotificationManager.Default.NotificationInvoked += OnNotificationInvoked;
-            _subscribedToNotifications = true;
-        }
-        catch
-        {
-            _subscribedToNotifications = false;
-        }
-    }
-
-    private void OnNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args)
-    {
-        TryHandleNotificationActivation(args);
-    }
-
     private void HandleActivationBackground(
         string action,
         string? reminderId,
@@ -812,16 +789,6 @@ public sealed class CalendarReminderScheduler : IDisposable
         {
             _model.CoreEventReceived -= HandleCoreEvent;
             _subscribedToModel = false;
-        }
-
-        if (_subscribedToNotifications)
-        {
-            _subscribedToNotifications = false;
-            try
-            {
-                AppNotificationManager.Default.NotificationInvoked -= OnNotificationInvoked;
-            }
-            catch { }
         }
 
         if (debounce is not null) CancelAndDisposeSafe(debounce);

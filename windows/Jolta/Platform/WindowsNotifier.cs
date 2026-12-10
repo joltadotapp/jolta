@@ -293,13 +293,15 @@ public sealed class WindowsNotifier : IDisposable
             if (!IsSupported) return;
 
             var manager = AppNotificationManager.Default;
-            manager.NotificationInvoked += OnNotificationInvoked;
-
             if (Program.AppNotificationsRegistered)
             {
+                // Program.Main already subscribed NotificationInvoked and called Register();
+                // Windows App SDK 2.7 rejects late NotificationInvoked subscriptions after Register().
                 IsRegistered = true;
                 return;
             }
+
+            manager.NotificationInvoked += OnNotificationInvoked;
 
             try
             {
@@ -758,15 +760,18 @@ public sealed class WindowsNotifier : IDisposable
         if (IsRegistered)
         {
             IsRegistered = false;
-            try
+            if (!Program.AppNotificationsRegistered)
             {
-                var manager = AppNotificationManager.Default;
-                manager.NotificationInvoked -= OnNotificationInvoked;
-                manager.Unregister();
-            }
-            catch
-            {
-                // Ignore teardown errors when the notification service is shutting down.
+                try
+                {
+                    var manager = AppNotificationManager.Default;
+                    manager.NotificationInvoked -= OnNotificationInvoked;
+                    manager.Unregister();
+                }
+                catch
+                {
+                    // Ignore teardown errors when the notification service is shutting down.
+                }
             }
         }
     }

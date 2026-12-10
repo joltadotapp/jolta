@@ -17,35 +17,69 @@ public static class Program
 
     private static readonly object NotificationGate = new();
     private static AppNotificationActivatedEventArgs? _pendingNotificationActivation;
-    private static bool _notificationConsumerAttached;
+    private static Action<AppNotificationActivatedEventArgs>? _notificationConsumer;
 
     /// <summary>True when <c>AppNotificationManager.Default.Register()</c> ran at startup.</summary>
     public static bool AppNotificationsRegistered { get; private set; }
 
     /// <summary>
-    /// Returns any cold-start notification activation captured before the main window
-    /// attached its mail/calendar handlers.
+    /// Attaches the single runtime notification router and immediately delivers any cold-start
+    /// activation captured before the main window was ready.
     /// </summary>
-    public static AppNotificationActivatedEventArgs? TakePendingNotificationActivation()
+    public static void AttachNotificationConsumer(Action<AppNotificationActivatedEventArgs> consumer)
+    {
+        AppNotificationActivatedEventArgs? pending;
+        lock (NotificationGate)
+        {
+            _notificationConsumer = consumer;
+            pending = _pendingNotificationActivation;
+            _pendingNotificationActivation = null;
+        }
+        if (pending is not null)
+        {
+            consumer(pending);
+        }
+    }
+
+    public static void DetachNotificationConsumer()
     {
         lock (NotificationGate)
         {
-            _notificationConsumerAttached = true;
-            var pending = _pendingNotificationActivation;
+            _notificationConsumer = null;
             _pendingNotificationActivation = null;
-            return pending;
+        }
+    }
+
+    public static void UnregisterAppNotifications()
+    {
+        DetachNotificationConsumer();
+        if (!AppNotificationsRegistered) return;
+        AppNotificationsRegistered = false;
+        try
+        {
+            var manager = AppNotificationManager.Default;
+            manager.NotificationInvoked -= OnEarlyNotificationInvoked;
+            manager.Unregister();
+        }
+        catch
+        {
+            // Ignore teardown errors when the notification service is shutting down.
         }
     }
 
     private static void OnEarlyNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args)
     {
+        Action<AppNotificationActivatedEventArgs>? consumer;
         lock (NotificationGate)
         {
-            if (!_notificationConsumerAttached)
+            consumer = _notificationConsumer;
+            if (consumer is null)
             {
                 _pendingNotificationActivation = args;
+                return;
             }
         }
+        consumer(args);
     }
 
     private static void RegisterAppNotificationsEarly()
