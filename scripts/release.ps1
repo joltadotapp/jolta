@@ -955,9 +955,10 @@ try {
                 $false
             )
 
-            # Smoke-test the extracted portable ZIP on the host architecture so broken packages never ship.
+            # Smoke-test the extracted portable ZIP on the host architecture when running in an interactive desktop session
+            # (skip in Session 0 Windows services / GitHub Actions runners where WinUI 3 cannot create a visible window).
             $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-            if ($a -eq $hostArch) {
+            if ($a -eq $hostArch -and [Environment]::UserInteractive -and -not $env:GITHUB_ACTIONS) {
                 $smokeRoot = Join-Path $env:TEMP ("jolta-smoke-{0}-{1}" -f $a, $PID)
                 $smokeApp = Join-Path $smokeRoot "app"
                 $smokeData = Join-Path $smokeRoot "data"
