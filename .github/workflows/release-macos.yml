@@ -38,9 +38,12 @@ jobs:
         # actions/checkout runs git clean -ffdx, which removes the link but not
         # the Rust and Xcode builds it points at. .gitignore's target/ matches
         # only a folder, and release.sh refuses a tree with the link untracked.
+        # Xcode starts afresh: its kept build compiled the regenerated bridge
+        # against the old one's module and failed, and a clean one takes a minute.
         run: |
           cache="$HOME/Library/Caches/jolta-release/target"
           mkdir -p "$cache"
+          rm -rf "$cache/xcode-release"
           rm -rf target
           ln -s "$cache" target
           echo /target >> .git/info/exclude
