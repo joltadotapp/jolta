@@ -167,10 +167,16 @@ public sealed partial class ComposeView : UserControl
         if (_model is null) return;
 
         // Preserve any unsaved work if another compose session was active.
-        if (_draft is not null && !ComposeHelpers.IsEmpty(_draft) && _draft.DraftId != data.DraftId)
+        bool isSameSavedDraft = _draft is not null &&
+            _draft.DraftId is { } currentId &&
+            data.DraftId is { } incomingId &&
+            currentId == incomingId;
+        if (_draft is not null && !isSameSavedDraft)
         {
-            SyncFieldsToDraft();
-            SaveDraftNow(showStatus: false);
+            if (!FlushDraftBeforeClose(out _))
+            {
+                return;
+            }
         }
 
         _autosaveTimer?.Stop();
@@ -983,8 +989,8 @@ public sealed partial class ComposeView : UserControl
     }
 
     /// <summary>
-    /// Synchronously flushes any active (or set-aside) compose draft before the window closes.
-    /// Returns false with an error message if saving to the core failed.
+    /// Synchronously flushes any active (or set-aside) compose draft before the window closes
+    /// or another draft opens. Returns false with an error message if saving to the core failed.
     /// </summary>
     public bool FlushDraftBeforeClose(out string? error)
     {
@@ -994,7 +1000,7 @@ public sealed partial class ComposeView : UserControl
 
         CommitAllPendingRecipients();
         SyncFieldsToDraft();
-        if (ComposeHelpers.IsEmpty(_draft)) return true;
+        if (_draft.DraftId is null && ComposeHelpers.IsEmpty(_draft)) return true;
 
         return SaveDraftNow(showStatus: false, out error);
     }
@@ -1005,7 +1011,7 @@ public sealed partial class ComposeView : UserControl
     {
         error = null;
         if (_model is null || _draft is null) return true;
-        if (ComposeHelpers.IsEmpty(_draft)) return true;
+        if (_draft.DraftId is null && ComposeHelpers.IsEmpty(_draft)) return true;
 
         try
         {

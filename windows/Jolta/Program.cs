@@ -98,6 +98,56 @@ public sealed class LaunchOptions
         }
     }
 
+    /// <summary>
+    /// Extracts the first <c>mailto:</c> URI from a raw Windows command line string
+    /// (such as <c>ILaunchActivatedEventArgs.Arguments</c> on redirected portable launches).
+    /// </summary>
+    public static Uri? TryParseMailtoFromCommandLine(string? commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine)) return null;
+        foreach (var token in SplitCommandLine(commandLine))
+        {
+            if (token.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) &&
+                Uri.TryCreate(token, UriKind.Absolute, out var uri))
+            {
+                return uri;
+            }
+        }
+        return null;
+    }
+
+    private static List<string> SplitCommandLine(string commandLine)
+    {
+        var result = new List<string>();
+        var current = new StringBuilder();
+        bool inQuotes = false;
+        for (int i = 0; i < commandLine.Length; i++)
+        {
+            char c = commandLine[i];
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+            }
+            else if (!inQuotes && char.IsWhiteSpace(c))
+            {
+                if (current.Length > 0)
+                {
+                    result.Add(current.ToString());
+                    current.Clear();
+                }
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+        if (current.Length > 0)
+        {
+            result.Add(current.ToString());
+        }
+        return result;
+    }
+
     public static void Parse(string[] args)
     {
         var opts = new LaunchOptions();

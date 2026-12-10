@@ -119,8 +119,8 @@ function Assert-DllContainsOAuthClients {
     param([string]$DllPath, [hashtable]$OAuth)
     $bytes = [System.IO.File]::ReadAllBytes($DllPath)
     $latin = [System.Text.Encoding]::Latin1.GetString($bytes)
-    if (-not $latin.Contains($OAuth.GoogleId) -or -not $latin.Contains($OAuth.MicrosoftId)) {
-        throw "Staged $DllPath was compiled without the configured OAuth client IDs. Re-run without -SkipCore (or set JOLTA_GOOGLE_CLIENT_ID / JOLTA_GOOGLE_CLIENT_SECRET / JOLTA_MICROSOFT_CLIENT_ID)."
+    if (-not $latin.Contains($OAuth.GoogleId) -or -not $latin.Contains($OAuth.GoogleSecret) -or -not $latin.Contains($OAuth.MicrosoftId)) {
+        throw "Staged $DllPath was compiled without all configured OAuth client settings (Google ID, Google Secret, Microsoft ID). Re-run without -SkipCore (or set JOLTA_GOOGLE_CLIENT_ID / JOLTA_GOOGLE_CLIENT_SECRET / JOLTA_MICROSOFT_CLIENT_ID)."
     }
 }
 
@@ -512,6 +512,13 @@ try {
                     $dstCrt = Join-Path $stageDir $crtName
                     Copy-Item -Force $srcCrt $dstCrt
                     Assert-PeArchitecture -FilePath $dstCrt -ExpectedArch $a
+                    # Also stage vcruntime DLLs beside bin\jolta.exe so invoking the CLI from
+                    # another working directory on a clean machine resolves its CRT directly.
+                    if ($crtName -like "vcruntime140*.dll") {
+                        $dstBinCrt = Join-Path $stageBin $crtName
+                        Copy-Item -Force $srcCrt $dstBinCrt
+                        Assert-PeArchitecture -FilePath $dstBinCrt -ExpectedArch $a
+                    }
                 } elseif ($requiredCrt -contains $crtName) {
                     throw "Required Visual C++ runtime DLL '$crtName' not found in $vcCrtDir"
                 }

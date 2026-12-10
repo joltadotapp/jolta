@@ -755,6 +755,15 @@ pub fn save_listed(raw: &[u8], id: i64, dir: &std::path::Path) -> crate::Result<
             n += 1;
         }
         std::fs::write(&path, bytes)?;
+        #[cfg(windows)]
+        {
+            // Stamp Mark-of-the-Web (ZoneId=3, Internet) on exported email attachments so
+            // Windows Defender / SmartScreen and attachment policy preserve email origin
+            // even when saved through the CLI.
+            let mut ads = path.as_os_str().to_os_string();
+            ads.push(":Zone.Identifier");
+            let _ = std::fs::write(std::path::PathBuf::from(ads), "[ZoneTransfer]\r\nZoneId=3\r\n");
+        }
         saved.push(path);
     }
     Ok(saved)
@@ -1119,6 +1128,25 @@ input[value^="a"] { background: url(http://evil.test/5) }
         for action in ["reply", "reply-all", "forward"] {
             assert!(out.html.contains(&format!("href=\"x-reply:1/{action}\"")), "missing {action}: {}", out.html);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_attachments_get_internet_zone_identifier() {
+        let raw = b"Subject: t\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\nhi\r\n\
+            --b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\n\r\nhello\r\n\
+            --b--\r\n";
+        let dir = std::env::temp_dir().join(format!("jolta-motw-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = save_listed(raw, 1, &dir).unwrap();
+        assert_eq!(saved.len(), 1);
+        let mut ads = saved[0].as_os_str().to_os_string();
+        ads.push(":Zone.Identifier");
+        let motw = std::fs::read_to_string(std::path::PathBuf::from(ads)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(motw.contains("ZoneId=3"), "expected ZoneId=3 in Zone.Identifier: {motw}");
     }
 
     fn view(raw: &[u8]) -> MessageView<'_> {

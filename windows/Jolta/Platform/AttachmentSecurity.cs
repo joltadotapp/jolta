@@ -68,6 +68,38 @@ public static class AttachmentSecurity
     }
 
     /// <summary>
+    /// Applies Windows Attachment Manager policy (<c>IAttachmentExecute.Save</c>) and
+    /// Mark-of-the-Web to an exported attachment file without launching it.
+    /// </summary>
+    public static void SaveWithAttachmentManager(string localPath, string originalFileName)
+    {
+        StampInternetZone(localPath);
+
+        var ae = (IAttachmentExecute)(object)new AttachmentServicesComObject();
+        try
+        {
+            var clientGuid = JoltaClientGuid;
+            Marshal.ThrowExceptionForHR(ae.SetClientGuid(ref clientGuid));
+            if (!string.IsNullOrWhiteSpace(originalFileName))
+            {
+                ae.SetFileName(originalFileName);
+            }
+            Marshal.ThrowExceptionForHR(ae.SetSource("about:internet"));
+            Marshal.ThrowExceptionForHR(ae.SetLocalPath(localPath));
+
+            int saveHr = ae.Save();
+            if (saveHr < 0)
+            {
+                Marshal.ThrowExceptionForHR(saveHr);
+            }
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(ae);
+        }
+    }
+
+    /// <summary>
     /// Applies Windows Attachment Manager policy (<c>IAttachmentExecute.Save</c>) and opens
     /// the attachment through <c>IAttachmentExecute.Execute</c>. Never falls back to raw
     /// <c>ShellExecute</c> bypassing Windows attachment policy.

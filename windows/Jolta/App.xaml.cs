@@ -51,12 +51,7 @@ public partial class App : Application
             args.Data is ILaunchActivatedEventArgs launchArgs &&
             !string.IsNullOrWhiteSpace(launchArgs.Arguments))
         {
-            var trimmed = launchArgs.Arguments.Trim().Trim('"');
-            if (trimmed.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) &&
-                Uri.TryCreate(trimmed, UriKind.Absolute, out var parsed))
-            {
-                mailtoUri = parsed;
-            }
+            mailtoUri = LaunchOptions.TryParseMailtoFromCommandLine(launchArgs.Arguments);
         }
 
         _window.DispatcherQueue.TryEnqueue(() =>

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using JoltaFFI;
 using Microsoft.UI.Dispatching;
 using Windows.Storage.Pickers;
@@ -843,7 +845,28 @@ public sealed class AppModel : CoreListener, IDisposable
             if (folder is null) return;
 
             var saved = await Core.SaveAttachments(messageId, folder.Path);
-            ShowToast($"Saved {saved.Length} attachment{(saved.Length == 1 ? "" : "s")} to {folder.Name}");
+            int blocked = 0;
+            foreach (var savedPath in saved)
+            {
+                try
+                {
+                    Platform.AttachmentSecurity.SaveWithAttachmentManager(savedPath, Path.GetFileName(savedPath));
+                }
+                catch
+                {
+                    blocked++;
+                    try { File.Delete(savedPath); } catch { }
+                }
+            }
+            int kept = saved.Length - blocked;
+            if (blocked > 0)
+            {
+                ShowToast($"Saved {kept} attachment{(kept == 1 ? "" : "s")} to {folder.Name}; Windows policy blocked {blocked}.");
+            }
+            else
+            {
+                ShowToast($"Saved {kept} attachment{(kept == 1 ? "" : "s")} to {folder.Name}");
+            }
         }
         catch (Exception ex)
         {
@@ -1126,15 +1149,17 @@ public sealed class AppModel : CoreListener, IDisposable
     private string ComputeMcpPipePath()
     {
         // Matches crates/mcp-bridge/src/main.rs for the default data folder, and scopes
-        // custom --data-dir folders so dev/test profiles never hijack the primary pipe.
+        // custom --data-dir folders by hashing the full normalized path so distinct custom
+        // directories with the same leaf name never collide.
         var cleanUser = SanitizePipeToken(Environment.UserName);
         var basePipe = string.IsNullOrEmpty(cleanUser)
             ? @"\\.\pipe\jolta-mcp"
             : $@"\\.\pipe\jolta-mcp-{cleanUser}";
 
+        var normData = Path.GetFullPath(DataDir).TrimEnd('\\');
         var defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Jolta");
         bool isDefault = string.Equals(
-            Path.GetFullPath(DataDir).TrimEnd('\\'),
+            normData,
             Path.GetFullPath(defaultDir).TrimEnd('\\'),
             StringComparison.OrdinalIgnoreCase);
         if (isDefault)
@@ -1142,8 +1167,8 @@ public sealed class AppModel : CoreListener, IDisposable
             return basePipe;
         }
 
-        var cleanFolder = SanitizePipeToken(Path.GetFileName(DataDir.TrimEnd('\\')));
-        return string.IsNullOrEmpty(cleanFolder) ? basePipe : $@"{basePipe}-{cleanFolder}";
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normData.ToLowerInvariant())))[..16];
+        return $@"{basePipe}-{hash}";
     }
 
     private void StartMcp()
