@@ -36,42 +36,77 @@ struct ComposeView: View {
     @AppStorage(AppModel.key("showsFormatBar")) private var showsFormatBar = true
     @Environment(\.headerInset) private var headerInset
 
-    private func actions(showsKeys: Bool) -> some View {
-        HStack(spacing: 4) {
-            ActionButton(icon: "paperclip", title: "Attach", key: "⇧⌘A", showsTitle: false, showsKey: showsKeys) { attach() }
-                .keyboardShortcut("a", modifiers: [.command, .shift])
-            ActionButton(icon: "sparkles", title: "Write with AI", key: "⌘J", showsTitle: false, showsKey: showsKeys) { writeWithAI() }
-                .keyboardShortcut("j", modifiers: .command)
-            ActionButton(icon: "text.badge.plus", title: "Insert snippet", key: "⌘;", showsTitle: false, showsKey: showsKeys) { model.palette = .snippets }
-                .keyboardShortcut(";", modifiers: .command)
-            ActionButton(icon: "bell", title: "Remind me if no reply", key: "⇧⌘H", showsTitle: false, showsKey: showsKeys) { model.palette = .remind }
-                .keyboardShortcut("h", modifiers: [.command, .shift])
-            ActionButton(icon: "clock", title: "Send later", key: "⇧⌘L", showsTitle: false, showsKey: showsKeys) { model.palette = .sendLater }
-                .keyboardShortcut("l", modifiers: [.command, .shift])
-            ActionButton(icon: "trash", title: "Discard", key: "⌘⌫", showsTitle: false, showsKey: showsKeys) { model.discardCompose() }
-                .keyboardShortcut(.delete, modifiers: .command)
-            KitButton(title: "Send", key: "⌘↩", kind: .primary) { model.sendCompose() }
-                // ⌘Return is Find a time's Invite while its panel is up.
-                .keyboardShortcut(model.findTime == nil ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                .disabled(!hasRecipient)
-                .help(hasRecipient ? "Send (⌘↩)" : "Add a recipient to send")
-                .padding(.leading, 6)
+    /// Set aside, and once the draft is in Drafts, when it got there. The
+    /// time goes first, then the key, as the pane narrows.
+    private func headerTrail(showsSaved: Bool, showsKey: Bool) -> some View {
+        HStack(spacing: 10) {
+            if showsSaved, let saved = model.composeSavedAt {
+                Text("Draft saved \(Date(timeIntervalSince1970: TimeInterval(saved)).formatted(date: .omitted, time: .shortened))")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(Theme.text3))
+                    .accessibilityIdentifier("compose-saved")
+            }
+            // Esc reaches it through onExitCommand, after the sheets and bars it closes first.
+            KitButton(title: "Set aside", key: "esc", kind: .quiet, showsKey: showsKey) {
+                // The AI bar doesn't come back with the message: the keyboard leaves it for the body.
+                if focus == .ai { closeWriter() } else { writer?.stop(); writer = nil }
+                model.setComposeAside()
+            }
+                .help("Set aside (Esc)")
         }
         .fixedSize()
     }
 
+    static let actionBarHeight = Theme.control + 20
+
+    /// Send and what goes with it, below the text. Send Later, Remind and
+    /// Discard lose their words first, then Send its key, then the bar its
+    /// room, to fit beside the Today panel.
+    private func actionBar(titles: Bool, sendKey: Bool, tight: Bool = false) -> some View {
+        HStack(spacing: tight ? 2 : 6) {
+            KitButton(title: "Send", key: "⌘↩", kind: .primary, showsKey: sendKey) { model.sendCompose() }
+                // ⌘Return is Find a time's Invite while its panel is up.
+                .keyboardShortcut(model.findTime == nil ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                .disabled(!hasRecipient)
+                .help(hasRecipient ? "Send (⌘↩)" : "Add a recipient to send")
+            KitButton(title: "Send later", key: "⇧⌘L", icon: model.composeSchedule == nil ? "clock" : "clock.fill",
+                      showsTitle: titles, showsKey: false) { model.palette = .sendLater }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .help("Send later (⇧⌘L)")
+                .accessibilityIdentifier("⇧⌘L")
+            KitButton(title: "Remind", key: "⇧⌘H", icon: model.composeReminder == nil ? "bell" : "bell.fill",
+                      showsTitle: titles, showsKey: false) { model.palette = .remind }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .help("Remind me if no reply (⇧⌘H)")
+                .accessibilityIdentifier("⇧⌘H")
+            Rectangle().fill(Color(Theme.line)).frame(width: 1, height: 18).padding(.horizontal, 4)
+            ActionButton(icon: "paperclip", title: "Attach", key: "⇧⌘A", showsTitle: false, showsKey: false) { attach() }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+            KitButton(title: "Insert inline image", icon: "photo", kind: .quiet, showsTitle: false) { insertInlineImage() }
+                .help("Insert inline image")
+                .accessibilityIdentifier("compose-inline-image")
+            ActionButton(icon: "text.badge.plus", title: "Insert snippet", key: "⌘;", showsTitle: false, showsKey: false) { model.palette = .snippets }
+                .keyboardShortcut(";", modifiers: .command)
+            ActionButton(icon: "sparkles", title: "Write with AI", key: "⌘J", showsTitle: false, showsKey: false) { writeWithAI() }
+                .keyboardShortcut("j", modifiers: .command)
+            Spacer(minLength: tight ? 4 : 12)
+            ActionButton(icon: "trash", title: "Discard", key: "⌘⌫", showsTitle: titles, showsKey: false) { model.discardCompose() }
+                .keyboardShortcut(.delete, modifiers: .command)
+        }
+        .padding(.horizontal, tight ? 16 : Theme.gutter)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
+            HStack(spacing: 12) {
                 Text(draft.wrappedValue.subject.isEmpty ? "New message" : draft.wrappedValue.subject)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
-                Spacer()
-                // The subject gives way first, then the keys beside the buttons,
-                // so Send stays in the pane at the window's narrowest.
+                Spacer(minLength: 0)
                 ViewThatFits(in: .horizontal) {
-                    actions(showsKeys: true)
-                    actions(showsKeys: false)
+                    headerTrail(showsSaved: true, showsKey: true)
+                    headerTrail(showsSaved: true, showsKey: false)
+                    headerTrail(showsSaved: false, showsKey: false)
                 }
             }
             .padding(.leading, max(Theme.gutter, headerInset))
@@ -267,7 +302,16 @@ struct ComposeView: View {
             }
                 .padding(.horizontal, Theme.gutter)
                 .padding(.top, 14)
-                .environment(\.pasteTarget, PasteTarget(core: model.core, attach: attach, failed: model.notify))
+                .environment(\.pasteTarget, pasteTarget)
+
+            ViewThatFits(in: .horizontal) {
+                actionBar(titles: true, sendKey: true)
+                actionBar(titles: false, sendKey: true)
+                actionBar(titles: false, sendKey: false)
+                actionBar(titles: false, sendKey: false, tight: true)
+            }
+            .frame(height: Self.actionBarHeight)
+            .overlay(alignment: .top) { Rectangle().fill(Color(Theme.line2)).frame(height: 1) }
         }
         .background(Color(Theme.reader))
         .onAppear {
@@ -356,6 +400,22 @@ struct ComposeView: View {
             sizes[path] = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
         }
         return sizes
+    }
+
+    private var pasteTarget: PasteTarget {
+        PasteTarget(core: model.core, attach: attach, failed: model.notify)
+    }
+
+    /// Pictures from disk go in at the cursor, as a pasted one does.
+    private func insertInlineImage() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        // What ImageIO reads; an SVG would only be attached.
+        panel.allowedContentTypes = [.png, .jpeg, .gif, .tiff, .heic, .webP, .bmp] + [UTType("public.avif")].compactMap { $0 }
+        guard panel.runModal() == .OK, let body = RichTextView.messageBody else { return }
+        body.window?.makeFirstResponder(body)
+        body.insertFiles(panel.urls, into: pasteTarget)
     }
 
     private func attach() {

@@ -255,7 +255,9 @@ extension ContentView {
                         .frame(width: columns.reader)
                         .background(Color(Theme.reader))
                         // The list's toast is out of the window with the list.
-                        .overlay(alignment: .bottom) { if readerOver { ToastLayer(model: model) } }
+                        .overlay(alignment: .bottom) {
+                            if readerOver { ToastLayer(model: model).padding(.bottom, model.writing ? ComposeView.actionBarHeight : 0) }
+                        }
                         .environment(\.headerInset, columns.single ? inset : 0)
                         .allowsHitTesting(!columns.single || readerOver)
                         .accessibilityHidden(columns.single && !readerOver)

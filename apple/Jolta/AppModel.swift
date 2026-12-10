@@ -254,7 +254,7 @@ final class AppModel {
     var compose: ComposeData? {
         didSet {
             let aside = composeAside
-            if compose == nil { composeAside = false }
+            if compose == nil { composeAside = false; composeSavedAt = nil }
             if writing, mode == .calendar { mode = .mail }
             coverChanged(was: oldValue != nil && !aside)
         }
@@ -264,6 +264,8 @@ final class AppModel {
     private(set) var composeAside = false {
         didSet { coverChanged(was: compose != nil && !oldValue) }
     }
+    /// When the message being written last went to Drafts, as Unix seconds.
+    private(set) var composeSavedAt: Int64?
     /// The header field with the keyboard while writing, as compose reports it.
     @ObservationIgnored var composeFocus: ComposeView.Field?
     /// Where the keyboard goes when the message set aside comes back.
@@ -1116,6 +1118,7 @@ final class AppModel {
         composeSchedule = nil
         composeError = nil
         compose = message
+        composeSavedAt = nil
         composeSession += 1
     }
 
@@ -1275,9 +1278,9 @@ final class AppModel {
 
     func saveDraft() {
         guard let draft = compose, !draft.isEmpty else { return }
-        if let id = try? core.saveDraft(compose: draft), compose?.draftId == nil {
-            compose?.draftId = id
-        }
+        guard let id = try? core.saveDraft(compose: draft) else { return }
+        if compose?.draftId == nil { compose?.draftId = id }
+        composeSavedAt = Int64(Date.now.timeIntervalSince1970)
     }
 
     /// Esc while writing, or a click on a conversation: the message steps

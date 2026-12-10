@@ -728,19 +728,7 @@ extension RichTextView {
     fileprivate func pasteFilesOrImage(from board: NSPasteboard, into target: PasteTarget) -> Bool {
         let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         if !files.isEmpty {
-            var others: [URL] = []
-            let pasted = NSMutableAttributedString()
-            for file in files {
-                guard UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) ?? false,
-                      let data = try? Data(contentsOf: file), let image = Self.mailImage(data) else {
-                    others.append(file)
-                    continue
-                }
-                guard let attachment = keep(image, name: file.lastPathComponent, target: target) else { continue }
-                pasted.append(NSAttributedString(string: "\u{FFFC}", attributes: base.merging([.attachment: attachment]) { $1 }))
-            }
-            if pasted.length > 0 { insertText(pasted, replacementRange: selectedRange()) }
-            if !others.isEmpty { target.attach(others) }
+            insertFiles(files, into: target)
             return true
         }
         let text = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -755,6 +743,23 @@ extension RichTextView {
                        replacementRange: selectedRange())
         }
         return true
+    }
+
+    /// Images go in at the cursor; other files are attached.
+    func insertFiles(_ files: [URL], into target: PasteTarget) {
+        var others: [URL] = []
+        let pasted = NSMutableAttributedString()
+        for file in files {
+            guard UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) ?? false,
+                  let data = try? Data(contentsOf: file), let image = Self.mailImage(data) else {
+                others.append(file)
+                continue
+            }
+            guard let attachment = keep(image, name: file.lastPathComponent, target: target) else { continue }
+            pasted.append(NSAttributedString(string: "\u{FFFC}", attributes: base.merging([.attachment: attachment]) { $1 }))
+        }
+        if pasted.length > 0 { insertText(pasted, replacementRange: selectedRange()) }
+        if !others.isEmpty { target.attach(others) }
     }
 
     fileprivate func imageAttachment(_ data: Data, name: String?, target: PasteTarget) -> ImageAttachment? {
