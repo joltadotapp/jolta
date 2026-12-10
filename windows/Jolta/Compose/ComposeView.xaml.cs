@@ -5,7 +5,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.System;
@@ -28,6 +30,29 @@ public sealed partial class ComposeView : UserControl
     private Func<IntPtr>? _getWindowHandle;
     private Action? _onClosed;
 
+    private static readonly TextFont?[] OrderedFonts =
+    [
+        null,
+        TextFont.Arial,
+        TextFont.Verdana,
+        TextFont.Tahoma,
+        TextFont.Trebuchet,
+        TextFont.Georgia,
+        TextFont.Times,
+        TextFont.Courier,
+    ];
+
+    private static readonly TextSize?[] OrderedSizes =
+    [
+        TextSize.Small,
+        null,
+        TextSize.Large,
+        TextSize.Huge,
+    ];
+
+    // Persisted across compose sessions in-process (unpackaged WinUI 3 cannot use ApplicationData.LocalSettings).
+    private static bool _showsFormatBar = true;
+
     private readonly RichBodyBridge _bridge = new();
     private ComposeData? _draft;
     private MailSender[] _senders = [];
@@ -35,7 +60,9 @@ public sealed partial class ComposeView : UserControl
     private bool _showCcBcc;
     private int _openFlyoutCount;
     private bool _isDialogOpen;
-    private string? _appliedThemeId;
+    private GraphiteTheme? _appliedTheme;
+    private double _captionRightInset = 148;
+    private int _formatBarTier;
 
     // Schedule & follow-up reminder state
     private long? _scheduledAt;
@@ -45,6 +72,12 @@ public sealed partial class ComposeView : UserControl
 
     // Debounced autosave (2 seconds after last edit)
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _autosaveTimer;
+
+    // Inline image size bar state (debounced 300ms via Core.MessageSizes)
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _imageSizeTimer;
+    private MessageSize[] _messageSizes = [];
+    private ImageSizeChoice? _fittingImageSize;
+    private int _imageSizeLookupSeq;
 
     // Attachment size cache (loaded off UI thread)
     private readonly Dictionary<string, string> _attachmentSizes = new(StringComparer.OrdinalIgnoreCase);
@@ -103,6 +136,10 @@ public sealed partial class ComposeView : UserControl
     public event Action? AsideChanged;
 
     private bool IsBodyFocused => BodyRichEditBox.FocusState != FocusState.Unfocused;
+    private bool HasRecipient => ComposeHelpers.HasAnyRecipient(
+        ToChipInput.AddressesText,
+        CcChipInput.AddressesText,
+        BccChipInput.AddressesText);
 
     public ComposeView()
     {
@@ -113,11 +150,27 @@ public sealed partial class ComposeView : UserControl
         _autosaveTimer.IsRepeating = false;
         _autosaveTimer.Tick += (_, _) => SaveDraftNow(showStatus: true);
 
+        _imageSizeTimer = DispatcherQueue.CreateTimer();
+        _imageSizeTimer.Interval = TimeSpan.FromMilliseconds(300);
+        _imageSizeTimer.IsRepeating = false;
+        _imageSizeTimer.Tick += (_, _) => RunImageSizeLookup();
+
         WireRecipientChipInput(ToChipInput, ToRow);
         WireRecipientChipInput(CcChipInput, CcRow);
         WireRecipientChipInput(BccChipInput, BccRow);
 
+        UpdateFormatBarVisibility();
         Unloaded += OnUnloaded;
+    }
+
+    /// <summary>
+    /// Reserves right padding on <see cref="HeaderBar"/> so header controls stay clear of
+    /// Windows min/max/close caption buttons when the compose pane sits at the top-right edge.
+    /// </summary>
+    public void SetCaptionInset(double rightInset)
+    {
+        _captionRightInset = Math.Max(16, rightInset);
+        HeaderBar.Padding = new Thickness(28, 0, _captionRightInset, 0);
     }
 
     private void WireRecipientChipInput(RecipientChipInput chipInput, Grid row)
@@ -180,6 +233,9 @@ public sealed partial class ComposeView : UserControl
         }
 
         _autosaveTimer?.Stop();
+        _imageSizeTimer?.Stop();
+        _messageSizes = [];
+        _fittingImageSize = null;
         CloseAiWriter(focusBody: false);
         HideAllSuggestions();
 
@@ -205,6 +261,8 @@ public sealed partial class ComposeView : UserControl
             UpdateCcBccVisibility();
             UpdateHeaderTitle();
             UpdateScheduleAndReminderUi();
+            UpdateFormatBarVisibility();
+            RefreshImageSizeBarUi();
             HideError();
             DraftStatusText.Visibility = Visibility.Collapsed;
             RefreshAttachmentStrip();
@@ -216,9 +274,12 @@ public sealed partial class ComposeView : UserControl
 
         Visibility = Visibility.Visible;
         _resumeField = ResumeField.None;
-        _appliedThemeId = t.Id;
+        _appliedTheme = t;
         ApplyTheme();
+        UpdateSendButtonState();
+        UpdateFormatToolbarLayout(FormatToolbar.ActualWidth);
         RefreshFormatToolbarState();
+        ScheduleImageSizeRefresh();
         AsideChanged?.Invoke();
 
         // Warm recipient index in the background so the first keystroke is instant.
@@ -323,7 +384,11 @@ public sealed partial class ComposeView : UserControl
 
         Visibility = Visibility.Visible;
         ApplyTheme();
+        UpdateFormatBarVisibility();
+        UpdateSendButtonState();
+        UpdateFormatToolbarLayout(FormatToolbar.ActualWidth);
         RefreshFormatToolbarState();
+        ScheduleImageSizeRefresh();
         AsideChanged?.Invoke();
 
         var field = _resumeField;
@@ -499,6 +564,13 @@ public sealed partial class ComposeView : UserControl
         bool shift = KeyRouter.IsKeyDown(VirtualKey.Shift);
         bool alt = KeyRouter.IsKeyDown(VirtualKey.Menu);
 
+        if (ctrl && alt && !shift && e.Key == VirtualKey.T)
+        {
+            e.Handled = true;
+            ToggleFormatBar();
+            return true;
+        }
+
         if (ctrl && !alt)
         {
             switch (e.Key)
@@ -525,6 +597,26 @@ public sealed partial class ComposeView : UserControl
                     TriggerWriteWithAi();
                     return true;
 
+                case (VirtualKey)186 when !shift: // OEM_1 (Ctrl+;)
+                    e.Handled = true;
+                    SnippetMenuFlyout.ShowAt(SnippetButton);
+                    return true;
+
+                case VirtualKey.L when shift:
+                    e.Handled = true;
+                    SendLaterFlyout.ShowAt(SendLaterButton);
+                    return true;
+
+                case VirtualKey.H when shift:
+                    e.Handled = true;
+                    RemindFlyout.ShowAt(RemindButton);
+                    return true;
+
+                case VirtualKey.Back when shift:
+                    e.Handled = true;
+                    DiscardCurrentDraft();
+                    return true;
+
                 case VirtualKey.B when !shift && IsBodyFocused:
                     e.Handled = true;
                     RunBodyFormat(core => _bridge.ToggleBold(BodyRichEditBox, core));
@@ -545,7 +637,7 @@ public sealed partial class ComposeView : UserControl
                     RunBodyFormat(core => _bridge.ToggleStrike(BodyRichEditBox, core));
                     return true;
 
-                case VirtualKey.K when IsBodyFocused:
+                case VirtualKey.K when IsBodyFocused: // Ctrl+K and Ctrl+Shift+K
                     e.Handled = true;
                     _ = ShowLinkDialogAsync();
                     return true;
@@ -560,6 +652,16 @@ public sealed partial class ComposeView : UserControl
                     RunBodyFormat(core => _bridge.ToggleBlock(BodyRichEditBox, core, LineKind.Number, ActiveTheme));
                     return true;
 
+                case (VirtualKey)219 when !shift && IsBodyFocused: // OEM_4 (Ctrl+[)
+                    e.Handled = true;
+                    RunBodyFormat(core => _bridge.IndentSelection(BodyRichEditBox, core, -1, ActiveTheme));
+                    return true;
+
+                case (VirtualKey)221 when !shift && IsBodyFocused: // OEM_6 (Ctrl+])
+                    e.Handled = true;
+                    RunBodyFormat(core => _bridge.IndentSelection(BodyRichEditBox, core, 1, ActiveTheme));
+                    return true;
+
                 case (VirtualKey)222 when !shift && IsBodyFocused: // OEM_7 (Ctrl+')
                     e.Handled = true;
                     RunBodyFormat(core => _bridge.ToggleBlock(BodyRichEditBox, core, LineKind.Quote, ActiveTheme));
@@ -568,6 +670,18 @@ public sealed partial class ComposeView : UserControl
                 case (VirtualKey)220 when !shift && IsBodyFocused: // OEM_5 (Ctrl+\)
                     e.Handled = true;
                     RunBodyFormat(core => _bridge.ClearFormatting(BodyRichEditBox, core, ActiveTheme));
+                    return true;
+
+                case (VirtualKey)187 when IsBodyFocused: // OEM_PLUS (Ctrl+= / Ctrl++)
+                case VirtualKey.Add when IsBodyFocused:
+                    e.Handled = true;
+                    RunBodyFormat(core => _bridge.StepSize(BodyRichEditBox, core, 1));
+                    return true;
+
+                case (VirtualKey)189 when IsBodyFocused: // OEM_MINUS (Ctrl+-)
+                case VirtualKey.Subtract when IsBodyFocused:
+                    e.Handled = true;
+                    RunBodyFormat(core => _bridge.StepSize(BodyRichEditBox, core, -1));
                     return true;
 
                 // Allow global app shortcuts through to KeyRouter when not handled by body editor.
@@ -608,16 +722,24 @@ public sealed partial class ComposeView : UserControl
     public void ApplyTheme()
     {
         var t = ActiveTheme;
-        bool themeSwitchedWhileOpen = IsOpen && _model is not null && _draft is not null && _appliedThemeId != t.Id;
-        _appliedThemeId = t.Id;
+        var prevTheme = _appliedTheme;
+        bool themeSwitchedWhileOpen = IsOpen && _model is not null && _draft is not null &&
+            prevTheme is not null && !string.Equals(prevTheme.Id, t.Id, StringComparison.Ordinal);
+        _appliedTheme = t;
 
         RequestedTheme = t.IsDark ? ElementTheme.Dark : ElementTheme.Light;
         ComposeRootGrid.Background = t.ReaderBrush;
 
         HeaderBar.Background = t.ReaderBrush;
         HeaderBar.BorderBrush = t.Line2Brush;
+        HeaderBar.Padding = new Thickness(28, 0, _captionRightInset, 0);
         HeaderTitleText.Foreground = t.TextBrush;
         DraftStatusText.Foreground = t.Text3Brush;
+        StyleQuietButton(SetAsideButton, t, t.Text2Brush);
+        SetAsideLabelText.Foreground = t.Text2Brush;
+        SetAsideKeycap.Background = t.KbdBrush;
+        SetAsideKeycap.BorderBrush = t.Line2Brush;
+        SetAsideKeycapText.Foreground = t.KbdTextBrush;
 
         FromRow.BorderBrush = t.Line2Brush;
         FromLabel.Foreground = t.Text3Brush;
@@ -641,41 +763,53 @@ public sealed partial class ComposeView : UserControl
         StyleBorderlessTextBox(SubjectBox, t);
         StyleBorderlessRichEditBox(BodyRichEditBox, t);
 
-        CcBccToggleButton.Background = t.TransparentBrush;
-        CcBccToggleButton.Foreground = t.Text3Brush;
+        StyleQuietButton(CcBccToggleButton, t, t.Text3Brush);
+        StyleQuietButton(ShowFormatBarButton, t, t.Text3Brush);
 
         ScheduleBanner.BorderBrush = t.Line2Brush;
         ScheduleBannerIcon.Foreground = t.Text3Brush;
         ScheduleBannerText.Foreground = t.Text2Brush;
-        ClearScheduleButton.Background = t.TransparentBrush;
-        ClearScheduleButton.Foreground = t.Text3Brush;
+        StyleQuietButton(ClearScheduleButton, t, t.Text3Brush);
 
         ReminderBanner.BorderBrush = t.Line2Brush;
         ReminderBannerIcon.Foreground = t.AccentTextBrush;
         ReminderBannerText.Foreground = t.Text2Brush;
-        ClearReminderButton.Background = t.TransparentBrush;
-        ClearReminderButton.Foreground = t.Text3Brush;
+        StyleQuietButton(ClearReminderButton, t, t.Text3Brush);
+
+        ImageSizeBar.BorderBrush = t.Line2Brush;
+        ImageSizeIcon.Foreground = t.Text3Brush;
+        ImageSizeTotalText.Foreground = t.Text2Brush;
+        StyleSecondaryButton(ImageSizePickerButton, t);
+        ImageSizePickerText.Foreground = t.Text2Brush;
+        ImageSizeWarningText.Foreground = t.AccentTextBrush;
+        StyleSecondaryButton(ImageSizeUseFittingButton, t);
 
         FormatToolbar.Background = t.ReaderBrush;
         FormatToolbar.BorderBrush = t.Line2Brush;
-        ToolbarDivider1.Background = t.LineBrush;
-        ToolbarDivider2.Background = t.LineBrush;
-        ToolbarDivider3.Background = t.LineBrush;
-        ToolbarDivider4.Background = t.LineBrush;
-        ToolbarDivider5.Background = t.LineBrush;
+        foreach (var divider in new[]
+        {
+            FormatDividerFont, FormatDividerColors, FormatDividerAlign,
+            FormatDividerLists, FormatDividerIndents, FormatDividerExtras, FormatDividerMore,
+        })
+        {
+            divider.Background = t.LineBrush;
+        }
 
         foreach (var btn in new[]
         {
+            FontMenuButton, SizeMenuButton,
             BoldButton, ItalicButton, UnderlineButton, StrikeButton,
-            ColorButton, HighlightButton, HeadingButton, LinkButton,
-            BulletButton, NumberedButton, QuoteButton, ClearFormatButton,
-            InlineImageButton, SnippetButton, AttachButton, AiWriteButton,
+            ColorButton, HighlightButton,
+            AlignLeftButton, AlignCenterButton, AlignRightButton, AlignMenuButton,
+            BulletButton, NumberedButton, OutdentButton, IndentButton,
+            QuoteButton, LinkButton, ClearFormatButton,
+            FormatMoreButton, HideFormatBarButton,
         })
         {
-            btn.Background = t.TransparentBrush;
-            btn.Foreground = t.Text2Brush;
+            StyleQuietButton(btn, t, t.Text2Brush);
         }
-        SetToolbarButtonActive(AiWriteButton, IsAiWriterOpen, t);
+        OutdentPath.Stroke = t.Text2Brush;
+        IndentPath.Stroke = t.Text2Brush;
 
         AiWriterBar.Background = t.RaiseBrush;
         AiWriterBar.BorderBrush = t.LineBrush;
@@ -689,37 +823,43 @@ public sealed partial class ComposeView : UserControl
         StyleSecondaryButton(AiTryAgainButton, t);
         StyleSecondaryButton(AiUndoButton, t);
         StyleSecondaryButton(AiOpenSettingsButton, t);
-        AiCloseButton.Background = t.TransparentBrush;
-        AiCloseButton.Foreground = t.Text3Brush;
+        StyleQuietButton(AiCloseButton, t, t.Text3Brush);
 
         ErrorBanner.Background = t.RaiseBrush;
         ErrorBanner.BorderBrush = t.DangerBrush;
         ErrorBannerText.Foreground = t.DangerTextBrush;
-        DismissErrorButton.Background = t.TransparentBrush;
-        DismissErrorButton.Foreground = t.DangerTextBrush;
+        StyleQuietButton(DismissErrorButton, t, t.DangerTextBrush);
 
         ActionBar.Background = t.BgBrush;
-        ActionBar.BorderBrush = t.LineBrush;
+        ActionBar.BorderBrush = t.Line2Brush;
+        ActionBarDivider.Background = t.LineBrush;
 
         SendButton.Background = t.AccentBrush;
         SendButton.Foreground = t.OnAccentBrush;
         SendButton.Resources["ButtonBackground"] = t.AccentBrush;
         SendButton.Resources["ButtonBackgroundPointerOver"] = t.AccentBrush;
         SendButton.Resources["ButtonBackgroundPressed"] = t.AccentBrush;
+        SendButton.Resources["ButtonBackgroundDisabled"] = t.AccentBrush;
         SendButton.Resources["ButtonForeground"] = t.OnAccentBrush;
         SendButton.Resources["ButtonForegroundPointerOver"] = t.OnAccentBrush;
         SendButton.Resources["ButtonForegroundPressed"] = t.OnAccentBrush;
+        SendButton.Resources["ButtonForegroundDisabled"] = t.OnAccentBrush;
         SendButtonLabel.Foreground = t.OnAccentBrush;
+        SendButtonKeycap.Background = new SolidColorBrush(Color.FromArgb(0x2E, t.OnAccent.R, t.OnAccent.G, t.OnAccent.B));
         SendButtonShortcut.Foreground = t.OnAccentBrush;
+        UpdateSendButtonState();
 
         StyleSecondaryButton(SendLaterButton, t);
-        StyleSecondaryButton(SaveCloseButton, t);
-        StyleSecondaryButton(DiscardButton, t);
         ApplyRemindButtonTheme(t);
+        foreach (var btn in new[] { AttachButton, InlineImageButton, SnippetButton, AiWriteButton, DiscardButton })
+        {
+            StyleQuietButton(btn, t, t.Text2Brush);
+        }
+        SetToolbarButtonActive(AiWriteButton, IsAiWriterOpen, t);
 
         if (themeSwitchedWhileOpen && _model is not null && _draft is not null)
         {
-            ReloadBodyPreservingCaret(t);
+            ApplyBodyThemeInPlace(t, prevTheme);
         }
 
         if (_draft is not null)
@@ -731,19 +871,13 @@ public sealed partial class ComposeView : UserControl
 
     private GraphiteTheme ActiveTheme => _themeStore?.Active ?? GraphiteTheme.Dark;
 
-    private void ReloadBodyPreservingCaret(GraphiteTheme newTheme)
+    private void ApplyBodyThemeInPlace(GraphiteTheme newTheme, GraphiteTheme? prevTheme)
     {
         if (_model is null || _draft is null) return;
-        var prevTheme = newTheme.IsDark ? GraphiteTheme.Light : GraphiteTheme.Dark;
-        string serialized = _bridge.SerializeBody(BodyRichEditBox, _model.Core, prevTheme);
-        int selStart = BodyRichEditBox.Document.Selection.StartPosition;
-        int selEnd = BodyRichEditBox.Document.Selection.EndPosition;
-
         _suppressSync = true;
         try
         {
-            _bridge.LoadBody(BodyRichEditBox, _model.Core, serialized, newTheme);
-            BodyRichEditBox.Document.Selection.SetRange(selStart, selEnd);
+            _bridge.ApplyTheme(BodyRichEditBox, _model.Core, newTheme, prevTheme);
         }
         finally
         {
@@ -769,11 +903,14 @@ public sealed partial class ComposeView : UserControl
 
     private static void StyleBorderlessRichEditBox(RichEditBox box, GraphiteTheme t)
     {
-        box.Background = t.TransparentBrush;
+        // Use opaque ReaderBrush matching unhighlighted run BackgroundColor so Light & Dark text is razor-sharp.
+        box.Background = t.ReaderBrush;
         box.Foreground = t.TextBrush;
-        box.Resources["TextControlBackground"] = t.TransparentBrush;
-        box.Resources["TextControlBackgroundPointerOver"] = t.TransparentBrush;
-        box.Resources["TextControlBackgroundFocused"] = t.TransparentBrush;
+        box.SelectionHighlightColor = t.AccentBrush;
+        box.SelectionHighlightColorWhenNotFocused = t.FocusFillBrush;
+        box.Resources["TextControlBackground"] = t.ReaderBrush;
+        box.Resources["TextControlBackgroundPointerOver"] = t.ReaderBrush;
+        box.Resources["TextControlBackgroundFocused"] = t.ReaderBrush;
         box.Resources["TextControlBorderBrush"] = t.TransparentBrush;
         box.Resources["TextControlBorderBrushPointerOver"] = t.TransparentBrush;
         box.Resources["TextControlBorderBrushFocused"] = t.TransparentBrush;
@@ -785,11 +922,35 @@ public sealed partial class ComposeView : UserControl
         box.Resources["TextControlPlaceholderForegroundFocused"] = t.Text3Brush;
     }
 
+    private static void StyleQuietButton(Button btn, GraphiteTheme t, SolidColorBrush foreground)
+    {
+        btn.Background = t.TransparentBrush;
+        btn.Foreground = foreground;
+        btn.Resources["ButtonBackground"] = t.TransparentBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = t.HoverFillBrush;
+        btn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
+        btn.Resources["ButtonBorderBrush"] = t.TransparentBrush;
+        btn.Resources["ButtonBorderBrushPointerOver"] = t.TransparentBrush;
+        btn.Resources["ButtonBorderBrushPressed"] = t.TransparentBrush;
+        btn.Resources["ButtonForeground"] = foreground;
+        btn.Resources["ButtonForegroundPointerOver"] = t.TextBrush;
+        btn.Resources["ButtonForegroundPressed"] = t.TextBrush;
+    }
+
     private static void StyleSecondaryButton(Button btn, GraphiteTheme t)
     {
         btn.Background = t.RaiseBrush;
         btn.BorderBrush = t.LineBrush;
         btn.Foreground = t.Text2Brush;
+        btn.Resources["ButtonBackground"] = t.RaiseBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = t.HoverFillBrush;
+        btn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
+        btn.Resources["ButtonBorderBrush"] = t.LineBrush;
+        btn.Resources["ButtonBorderBrushPointerOver"] = t.LineBrush;
+        btn.Resources["ButtonBorderBrushPressed"] = t.LineBrush;
+        btn.Resources["ButtonForeground"] = t.Text2Brush;
+        btn.Resources["ButtonForegroundPointerOver"] = t.TextBrush;
+        btn.Resources["ButtonForegroundPressed"] = t.TextBrush;
     }
 
     private static void StyleAiPrimaryButton(Button btn, GraphiteTheme t)
@@ -864,7 +1025,8 @@ public sealed partial class ComposeView : UserControl
             return;
         }
 
-        FromRow.Visibility = Visibility.Visible;
+        // Match macOS Compose.swift: only show the From row when > 1 sender is configured.
+        FromRow.Visibility = _senders.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var s in _senders)
         {
             FromComboBox.Items.Add(ComposeHelpers.FormatSenderDisplay(s));
@@ -974,12 +1136,39 @@ public sealed partial class ComposeView : UserControl
         };
     }
 
+    private void UpdateSendButtonState()
+    {
+        bool canSend = HasRecipient;
+        SendButton.IsEnabled = canSend;
+        SendButton.Opacity = canSend ? 1.0 : 0.45;
+        ToolTipService.SetToolTip(SendButton, canSend ? "Send (Ctrl+Enter)" : "Add a recipient to send");
+    }
+
+    private void UpdateFormatBarVisibility()
+    {
+        FormatToolbar.Visibility = _showsFormatBar ? Visibility.Visible : Visibility.Collapsed;
+        ShowFormatBarButton.Visibility = _showsFormatBar ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ToggleFormatBar()
+    {
+        _showsFormatBar = !_showsFormatBar;
+        UpdateFormatBarVisibility();
+        if (_showsFormatBar)
+        {
+            UpdateFormatToolbarLayout(FormatToolbar.ActualWidth);
+            RefreshFormatToolbarState();
+        }
+    }
+
     private void OnDraftEdited()
     {
         if (_suppressSync || _draft is null) return;
         SyncFieldsToDraft();
+        UpdateSendButtonState();
         HideError();
         ScheduleAutosave();
+        ScheduleImageSizeRefresh();
     }
 
     private bool ShouldPersistDraft() =>
@@ -1045,6 +1234,10 @@ public sealed partial class ComposeView : UserControl
     private void CloseInternal()
     {
         _autosaveTimer?.Stop();
+        _imageSizeTimer?.Stop();
+        _messageSizes = [];
+        _fittingImageSize = null;
+        ImageSizeBar.Visibility = Visibility.Collapsed;
         CloseAiWriter(focusBody: false);
         HideAllSuggestions();
         _draft = null;
@@ -1139,6 +1332,8 @@ public sealed partial class ComposeView : UserControl
         var t = ActiveTheme;
         if (_model is null || !IsOpen)
         {
+            FontButtonText.Text = "Default";
+            SizeButtonText.Text = "Normal";
             ColorIndicatorBar.Background = t.LineBrush;
             HighlightIndicatorBar.Background = t.LineBrush;
             return;
@@ -1146,15 +1341,26 @@ public sealed partial class ComposeView : UserControl
 
         var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, t);
 
+        FontButtonText.Text = ComposeHelpers.FormatFontName(snap.Font);
+        SizeButtonText.Text = ComposeHelpers.FormatSizeName(snap.Size);
+
         SetToolbarButtonActive(BoldButton, snap.Bold, t);
         SetToolbarButtonActive(ItalicButton, snap.Italic, t);
         SetToolbarButtonActive(UnderlineButton, snap.Underline, t);
         SetToolbarButtonActive(StrikeButton, snap.Strike, t);
-        SetToolbarButtonActive(HeadingButton, snap.Heading, t);
-        SetToolbarButtonActive(LinkButton, snap.HasLink, t);
+        SetToolbarButtonActive(AlignLeftButton, snap.Align == TextAlign.Left, t);
+        SetToolbarButtonActive(AlignCenterButton, snap.Align == TextAlign.Center, t);
+        SetToolbarButtonActive(AlignRightButton, snap.Align == TextAlign.Right, t);
+        AlignMenuGlyph.Text = snap.Align switch
+        {
+            TextAlign.Center => "\uE8E3",
+            TextAlign.Right => "\uE8E2",
+            _ => "\uE8E4",
+        };
         SetToolbarButtonActive(BulletButton, snap.LineKind == LineKind.Bullet, t);
         SetToolbarButtonActive(NumberedButton, snap.LineKind == LineKind.Number, t);
         SetToolbarButtonActive(QuoteButton, snap.LineKind == LineKind.Quote, t);
+        SetToolbarButtonActive(LinkButton, snap.HasLink, t);
 
         var choices = _bridge.GetChoices(_model.Core);
         if (snap.Color is { } tc)
@@ -1182,10 +1388,203 @@ public sealed partial class ComposeView : UserControl
         }
     }
 
+    private void UpdateFormatToolbarLayout(double availableWidth)
+    {
+        if (availableWidth <= 0) return;
+
+        // Tiers match apple/Jolta/FormatBar.swift progressive collapse:
+        // 0: full bar (all groups, no overflow menu)
+        // 1: align buttons collapse to AlignMenuButton; Extras move to overflow
+        // 2: Font/Size & Align move to overflow
+        // 3: minimal (B/I/U + TextColor + Lists visible; rest in overflow)
+        int tier = availableWidth >= 700 ? 0
+                 : availableWidth >= 560 ? 1
+                 : availableWidth >= 400 ? 2
+                 : 3;
+
+        _formatBarTier = tier;
+
+        bool showFont = tier <= 1;
+        bool showStrike = tier <= 2;
+        bool showHighlight = tier <= 2;
+        bool showAlignFull = tier == 0;
+        bool showAlignMenu = tier == 1;
+        bool showIndents = tier <= 2;
+        bool showExtras = tier == 0;
+        bool showMore = tier > 0;
+
+        FormatGroupFont.Visibility = showFont ? Visibility.Visible : Visibility.Collapsed;
+        FormatDividerFont.Visibility = showFont ? Visibility.Visible : Visibility.Collapsed;
+        StrikeButton.Visibility = showStrike ? Visibility.Visible : Visibility.Collapsed;
+        HighlightButton.Visibility = showHighlight ? Visibility.Visible : Visibility.Collapsed;
+        FormatDividerAlign.Visibility = (showAlignFull || showAlignMenu) ? Visibility.Visible : Visibility.Collapsed;
+        FormatGroupAlign.Visibility = showAlignFull ? Visibility.Visible : Visibility.Collapsed;
+        AlignMenuButton.Visibility = showAlignMenu ? Visibility.Visible : Visibility.Collapsed;
+        FormatDividerIndents.Visibility = showIndents ? Visibility.Visible : Visibility.Collapsed;
+        FormatGroupIndents.Visibility = showIndents ? Visibility.Visible : Visibility.Collapsed;
+        FormatDividerExtras.Visibility = showExtras ? Visibility.Visible : Visibility.Collapsed;
+        FormatGroupExtras.Visibility = showExtras ? Visibility.Visible : Visibility.Collapsed;
+        FormatDividerMore.Visibility = showMore ? Visibility.Visible : Visibility.Collapsed;
+        FormatMoreButton.Visibility = showMore ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private static void SetToolbarButtonActive(Button btn, bool active, GraphiteTheme t)
     {
         btn.Background = active ? t.FocusFillBrush : t.TransparentBrush;
         btn.Foreground = active ? t.TextBrush : t.Text2Brush;
+        btn.Resources["ButtonBackground"] = active ? t.FocusFillBrush : t.TransparentBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = active ? t.FocusFillBrush : t.HoverFillBrush;
+        btn.Resources["ButtonForeground"] = active ? t.TextBrush : t.Text2Brush;
+    }
+
+    private void PopulateFontMenuItems(IList<MenuFlyoutItemBase> items, TextFont? activeFont)
+    {
+        foreach (var font in OrderedFonts)
+        {
+            var captured = font;
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = ComposeHelpers.FormatFontName(captured),
+                IsChecked = activeFont == captured,
+            };
+            item.Click += (_, _) => RunBodyFormat(c => _bridge.SetFont(BodyRichEditBox, c, captured));
+            items.Add(item);
+        }
+    }
+
+    private void PopulateSizeMenuItems(IList<MenuFlyoutItemBase> items, TextSize? activeSize)
+    {
+        foreach (var size in OrderedSizes)
+        {
+            var captured = size;
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = ComposeHelpers.FormatSizeName(captured),
+                IsChecked = activeSize == captured,
+            };
+            item.Click += (_, _) => RunBodyFormat(c => _bridge.SetSize(BodyRichEditBox, c, captured));
+            items.Add(item);
+        }
+    }
+
+    private void PopulateAlignMenuItems(IList<MenuFlyoutItemBase> items, TextAlign activeAlign)
+    {
+        (string Title, TextAlign Value)[] options =
+        [
+            ("Align Left", TextAlign.Left),
+            ("Center", TextAlign.Center),
+            ("Align Right", TextAlign.Right),
+        ];
+
+        foreach (var (title, align) in options)
+        {
+            var captured = align;
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = title,
+                IsChecked = activeAlign == captured,
+            };
+            item.Click += (_, _) => RunBodyFormat(c => _bridge.SetAlign(BodyRichEditBox, c, captured));
+            items.Add(item);
+        }
+    }
+
+    // MARK: - Inline Image Size Bar (Core.MessageSizes)
+
+    private void ScheduleImageSizeRefresh()
+    {
+        if (_imageSizeTimer is null || _model is null || _draft is null || !IsOpen) return;
+        if (!_bridge.HasInlineImages)
+        {
+            _imageSizeTimer.Stop();
+            if (_messageSizes.Length > 0)
+            {
+                _messageSizes = [];
+                _fittingImageSize = null;
+                RefreshImageSizeBarUi();
+            }
+            return;
+        }
+        _imageSizeTimer.Stop();
+        _imageSizeTimer.Start();
+    }
+
+    private void RunImageSizeLookup()
+    {
+        if (_model is null || _draft is null || !IsOpen) return;
+        var core = _model.Core;
+        var snapshot = _draft;
+        int seq = Interlocked.Increment(ref _imageSizeLookupSeq);
+
+        _ = Task.Run(() =>
+        {
+            MessageSize[] measured;
+            try
+            {
+                measured = core.MessageSizes(snapshot);
+            }
+            catch
+            {
+                measured = [];
+            }
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_unloaded || seq != _imageSizeLookupSeq || _draft is null) return;
+                _messageSizes = measured;
+                RefreshImageSizeBarUi();
+            });
+        });
+    }
+
+    private void RefreshImageSizeBarUi()
+    {
+        if (_draft is null || _messageSizes.Length == 0)
+        {
+            _fittingImageSize = null;
+            ImageSizeBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var chosen = _messageSizes.FirstOrDefault(m => m.Size == _draft.ImageSize) ?? _messageSizes[^1];
+        ImageSizeTotalText.Text = $"Message size {ComposeHelpers.FormatByteSize(chosen.Bytes)}";
+        ImageSizePickerText.Text = $"Image size: {ComposeHelpers.FormatImageSizeName(chosen.Size)}";
+
+        if (!chosen.Fits)
+        {
+            var fitting = _messageSizes.LastOrDefault(m => m.Fits);
+            _fittingImageSize = fitting?.Size;
+            ImageSizeWarningText.Text = fitting is null
+                ? "Over Microsoft 365's usual 35 MB limit, even at Small"
+                : "Over Microsoft 365's usual 35 MB limit";
+            ImageSizeWarningText.Visibility = Visibility.Visible;
+
+            if (fitting is not null)
+            {
+                ImageSizeUseFittingButton.Content = $"Use {ComposeHelpers.FormatImageSizeName(fitting.Size)}";
+                ImageSizeUseFittingButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ImageSizeUseFittingButton.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            _fittingImageSize = null;
+            ImageSizeWarningText.Visibility = Visibility.Collapsed;
+            ImageSizeUseFittingButton.Visibility = Visibility.Collapsed;
+        }
+
+        ImageSizeBar.Visibility = Visibility.Visible;
+    }
+
+    private void ChooseImageSize(ImageSizeChoice size)
+    {
+        if (_draft is null) return;
+        _draft = _draft with { ImageSize = size };
+        RefreshImageSizeBarUi();
+        ScheduleAutosave();
     }
 
     private async Task ShowLinkDialogAsync()
@@ -1273,7 +1672,7 @@ public sealed partial class ComposeView : UserControl
         var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, t);
 
         ColorSwatchesPanel.Children.Add(BuildSwatchButton(
-            label: "Default text color",
+            label: "None",
             fill: null,
             selected: snap.Color is null,
             theme: t,
@@ -1287,7 +1686,7 @@ public sealed partial class ComposeView : UserControl
         {
             var captured = choice.Color;
             ColorSwatchesPanel.Children.Add(BuildSwatchButton(
-                label: captured.ToString(),
+                label: ComposeHelpers.FormatColorName(captured),
                 fill: RichBodyBridge.ParseHexColor(choice.Hex, t.Text),
                 selected: snap.Color == captured,
                 theme: t,
@@ -1308,7 +1707,7 @@ public sealed partial class ComposeView : UserControl
         var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, t);
 
         HighlightSwatchesPanel.Children.Add(BuildSwatchButton(
-            label: "No highlight",
+            label: "None",
             fill: null,
             selected: snap.Highlight is null,
             theme: t,
@@ -1322,7 +1721,7 @@ public sealed partial class ComposeView : UserControl
         {
             var captured = choice.Highlight;
             HighlightSwatchesPanel.Children.Add(BuildSwatchButton(
-                label: captured.ToString(),
+                label: ComposeHelpers.FormatHighlightName(captured),
                 fill: RichBodyBridge.ParseHexColor(choice.Hex, t.Line),
                 selected: snap.Highlight == captured,
                 theme: t,
@@ -1535,6 +1934,7 @@ public sealed partial class ComposeView : UserControl
             _draft = _draft with { Attachments = list.ToArray() };
             RefreshAttachmentStrip();
             ScheduleAutosave();
+            ScheduleImageSizeRefresh();
         }
     }
 
@@ -1571,6 +1971,7 @@ public sealed partial class ComposeView : UserControl
         _draft = _draft with { Attachments = list.ToArray() };
         RefreshAttachmentStrip();
         ScheduleAutosave();
+        ScheduleImageSizeRefresh();
     }
 
     private void RefreshAttachmentStrip()
@@ -1594,27 +1995,20 @@ public sealed partial class ComposeView : UserControl
             var chipGrid = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 7,
+                Spacing = 9,
                 VerticalAlignment = VerticalAlignment.Center,
             };
 
-            chipGrid.Children.Add(new TextBlock
-            {
-                Text = "\uE723",
-                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 11.5,
-                Foreground = t.Text3Brush,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
+            chipGrid.Children.Add(BuildAttachmentFileIcon(file, t));
 
             var metaStack = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center };
             metaStack.Children.Add(new TextBlock
             {
                 Text = file.Name,
-                FontSize = 12,
+                FontSize = 12.5,
                 FontWeight = FontWeights.Medium,
                 Foreground = t.TextBrush,
-                MaxWidth = 200,
+                MaxWidth = 220,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
 
@@ -1623,8 +2017,7 @@ public sealed partial class ComposeView : UserControl
                 metaStack.Children.Add(new TextBlock
                 {
                     Text = sizeLabel,
-                    FontSize = 10.5,
-                    FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                    FontSize = 11.5,
                     Foreground = t.Text3Brush,
                 });
             }
@@ -1637,18 +2030,17 @@ public sealed partial class ComposeView : UserControl
             var removeBtn = new Button
             {
                 Content = "×",
-                FontSize = 11.5,
-                Width = 20,
-                Height = 20,
+                FontSize = 12,
+                Width = 22,
+                Height = 22,
                 Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(4),
+                CornerRadius = new CornerRadius(5),
                 BorderThickness = new Thickness(0),
-                Background = t.TransparentBrush,
-                Foreground = t.Text3Brush,
                 IsTabStop = false,
                 AllowFocusOnInteraction = false,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            StyleQuietButton(removeBtn, t, t.Text3Brush);
             ToolTipService.SetToolTip(removeBtn, $"Remove {file.Name}");
             removeBtn.Click += (_, _) => RemoveAttachmentAt(capturedIndex);
             chipGrid.Children.Add(removeBtn);
@@ -1656,11 +2048,12 @@ public sealed partial class ComposeView : UserControl
             var chip = new Border
             {
                 Child = chipGrid,
-                Background = t.BgBrush,
-                BorderBrush = t.LineBrush,
+                Height = 40,
+                Background = t.ReaderBrush,
+                BorderBrush = t.Line2Brush,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(9, 4, 6, 4),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(9, 0, 8, 0),
             };
             ToolTipService.SetToolTip(chip, file.Path);
             AttachmentChipsPanel.Children.Add(chip);
@@ -1670,6 +2063,129 @@ public sealed partial class ComposeView : UserControl
         {
             LoadAttachmentSizesAsync(missingPaths);
         }
+    }
+
+    /// <summary>
+    /// Renders the 20×24 folded-page file icon driven by <see cref="Core.FileIconSvg"/> so format
+    /// families, band colors, and short labels match macOS and the reader HTML identically.
+    /// </summary>
+    private UIElement BuildAttachmentFileIcon(ComposeFile file, GraphiteTheme t)
+    {
+        string svg = "";
+        if (_model is not null)
+        {
+            try
+            {
+                svg = _model.Core.FileIconSvg(file.Name, file.MimeType, ComposeHelpers.ToCssHex(t.Text3));
+            }
+            catch { }
+        }
+
+        var (bandHex, label) = ComposeHelpers.ParseFileIconSvgMetadata(svg);
+
+        var canvas = new Canvas
+        {
+            Width = 20,
+            Height = 24,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        // Page outline matching crates/core/src/file_icon.rs (20x24 viewBox)
+        var pageGeom = new PathGeometry();
+        var outer = new PathFigure { StartPoint = new Point(4, 1.5), IsClosed = true };
+        outer.Segments.Add(new LineSegment { Point = new Point(12.5, 1.5) });
+        outer.Segments.Add(new LineSegment { Point = new Point(17.5, 6.5) });
+        outer.Segments.Add(new LineSegment { Point = new Point(17.5, 21) });
+        outer.Segments.Add(new ArcSegment
+        {
+            Point = new Point(16, 22.5),
+            Size = new Size(1.5, 1.5),
+            SweepDirection = SweepDirection.Clockwise,
+        });
+        outer.Segments.Add(new LineSegment { Point = new Point(4, 22.5) });
+        outer.Segments.Add(new ArcSegment
+        {
+            Point = new Point(2.5, 21),
+            Size = new Size(1.5, 1.5),
+            SweepDirection = SweepDirection.Clockwise,
+        });
+        outer.Segments.Add(new LineSegment { Point = new Point(2.5, 3) });
+        outer.Segments.Add(new ArcSegment
+        {
+            Point = new Point(4, 1.5),
+            Size = new Size(1.5, 1.5),
+            SweepDirection = SweepDirection.Clockwise,
+        });
+        pageGeom.Figures.Add(outer);
+
+        var fold = new PathFigure { StartPoint = new Point(12.5, 1.5), IsClosed = false };
+        fold.Segments.Add(new LineSegment { Point = new Point(12.5, 6.5) });
+        fold.Segments.Add(new LineSegment { Point = new Point(17.5, 6.5) });
+        pageGeom.Figures.Add(fold);
+
+        canvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Path
+        {
+            Data = pageGeom,
+            Stroke = t.Text3Brush,
+            StrokeThickness = 1.2,
+            StrokeLineJoin = PenLineJoin.Round,
+        });
+
+        double labelFontSize = label.Length switch
+        {
+            <= 3 => 6.0,
+            4 => 5.0,
+            _ => 4.3,
+        };
+
+        if (!string.IsNullOrEmpty(bandHex))
+        {
+            var bandColor = RichBodyBridge.ParseHexColor(bandHex, t.Line);
+            var band = new Border
+            {
+                Width = 17,
+                Height = 8.5,
+                CornerRadius = new CornerRadius(1.5),
+                Background = new SolidColorBrush(bandColor),
+            };
+            if (!string.IsNullOrEmpty(label))
+            {
+                band.Child = new TextBlock
+                {
+                    Text = label,
+                    FontSize = labelFontSize,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = new SolidColorBrush(Color.FromArgb(0xFF, 0x12, 0x12, 0x14)),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+            }
+            Canvas.SetLeft(band, 1.5);
+            Canvas.SetTop(band, 11.5);
+            canvas.Children.Add(band);
+        }
+        else if (!string.IsNullOrEmpty(label))
+        {
+            var tag = new Border
+            {
+                Width = 17,
+                Height = 8.5,
+                Child = new TextBlock
+                {
+                    Text = label,
+                    FontSize = labelFontSize,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = t.Text3Brush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+            Canvas.SetLeft(tag, 1.5);
+            Canvas.SetTop(tag, 11.5);
+            canvas.Children.Add(tag);
+        }
+
+        return canvas;
     }
 
     private void LoadAttachmentSizesAsync(List<string> paths)
@@ -1896,6 +2412,7 @@ public sealed partial class ComposeView : UserControl
         };
         HideError();
         ScheduleAutosave();
+        ScheduleImageSizeRefresh();
     }
 
     private void OnShowCcBccClick(object sender, RoutedEventArgs e)
@@ -2038,17 +2555,182 @@ public sealed partial class ComposeView : UserControl
         UpdateScheduleAndReminderUi();
     }
 
+    private void OnSetAsideClick(object sender, RoutedEventArgs e) => SetAside();
+    private void OnShowFormatBarClick(object sender, RoutedEventArgs e)
+    {
+        _showsFormatBar = true;
+        UpdateFormatBarVisibility();
+        UpdateFormatToolbarLayout(FormatToolbar.ActualWidth);
+        RefreshFormatToolbarState();
+    }
+    private void OnHideFormatBarClick(object sender, RoutedEventArgs e)
+    {
+        _showsFormatBar = false;
+        UpdateFormatBarVisibility();
+    }
+    private void OnFormatToolbarSizeChanged(object sender, SizeChangedEventArgs e) =>
+        UpdateFormatToolbarLayout(e.NewSize.Width);
+
     private void OnBoldClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleBold(BodyRichEditBox, c));
     private void OnItalicClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleItalic(BodyRichEditBox, c));
     private void OnUnderlineClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleUnderline(BodyRichEditBox, c));
     private void OnStrikeClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleStrike(BodyRichEditBox, c));
-    private void OnHeadingClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleHeading(BodyRichEditBox, c));
+    private void OnAlignLeftClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.SetAlign(BodyRichEditBox, c, TextAlign.Left));
+    private void OnAlignCenterClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.SetAlign(BodyRichEditBox, c, TextAlign.Center));
+    private void OnAlignRightClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.SetAlign(BodyRichEditBox, c, TextAlign.Right));
+    private void OnOutdentClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.IndentSelection(BodyRichEditBox, c, -1, ActiveTheme));
+    private void OnIndentClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.IndentSelection(BodyRichEditBox, c, 1, ActiveTheme));
     private void OnLinkClick(object sender, RoutedEventArgs e) => _ = ShowLinkDialogAsync();
     private void OnBulletListClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleBlock(BodyRichEditBox, c, LineKind.Bullet, ActiveTheme));
     private void OnNumberedListClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleBlock(BodyRichEditBox, c, LineKind.Number, ActiveTheme));
     private void OnQuoteClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ToggleBlock(BodyRichEditBox, c, LineKind.Quote, ActiveTheme));
     private void OnClearFormatClick(object sender, RoutedEventArgs e) => RunBodyFormat(c => _bridge.ClearFormatting(BodyRichEditBox, c, ActiveTheme));
     private void OnInsertInlineImageClick(object sender, RoutedEventArgs e) => _ = PickAndInsertInlineImageAsync();
+
+    private void OnFontFlyoutOpening(object? sender, object e)
+    {
+        _openFlyoutCount++;
+        FontMenuFlyout.Items.Clear();
+        if (_model is null) return;
+        var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, ActiveTheme);
+        PopulateFontMenuItems(FontMenuFlyout.Items, snap.Font);
+    }
+
+    private void OnSizeFlyoutOpening(object? sender, object e)
+    {
+        _openFlyoutCount++;
+        SizeMenuFlyout.Items.Clear();
+        if (_model is null) return;
+        var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, ActiveTheme);
+        PopulateSizeMenuItems(SizeMenuFlyout.Items, snap.Size);
+    }
+
+    private void OnAlignFlyoutOpening(object? sender, object e)
+    {
+        _openFlyoutCount++;
+        AlignMenuFlyout.Items.Clear();
+        if (_model is null) return;
+        var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, ActiveTheme);
+        PopulateAlignMenuItems(AlignMenuFlyout.Items, snap.Align);
+    }
+
+    private void OnFormatMoreFlyoutOpening(object? sender, object e)
+    {
+        _openFlyoutCount++;
+        FormatMoreFlyout.Items.Clear();
+        if (_model is null) return;
+
+        var t = ActiveTheme;
+        var choices = _bridge.GetChoices(_model.Core);
+        var snap = _bridge.ReadFormatSnapshot(BodyRichEditBox, _model.Core, t);
+
+        bool hasFont = _formatBarTier <= 1;
+        bool hasStrike = _formatBarTier <= 2;
+        bool hasHighlight = _formatBarTier <= 2;
+        bool hasAlign = _formatBarTier <= 1;
+        bool hasIndents = _formatBarTier <= 2;
+
+        if (!hasFont)
+        {
+            var fontSub = new MenuFlyoutSubItem { Text = "Font" };
+            PopulateFontMenuItems(fontSub.Items, snap.Font);
+            FormatMoreFlyout.Items.Add(fontSub);
+
+            var sizeSub = new MenuFlyoutSubItem { Text = "Size" };
+            PopulateSizeMenuItems(sizeSub.Items, snap.Size);
+            FormatMoreFlyout.Items.Add(sizeSub);
+        }
+
+        if (!hasStrike)
+        {
+            var strikeItem = new ToggleMenuFlyoutItem { Text = "Strikethrough", IsChecked = snap.Strike };
+            strikeItem.Click += (_, _) => RunBodyFormat(c => _bridge.ToggleStrike(BodyRichEditBox, c));
+            FormatMoreFlyout.Items.Add(strikeItem);
+        }
+
+        if (!hasHighlight)
+        {
+            var hlSub = new MenuFlyoutSubItem { Text = "Highlight" };
+            var noneItem = new ToggleMenuFlyoutItem { Text = "None", IsChecked = snap.Highlight is null };
+            noneItem.Click += (_, _) => RunBodyFormat(c => _bridge.SetHighlight(BodyRichEditBox, c, null, ActiveTheme));
+            hlSub.Items.Add(noneItem);
+
+            foreach (var choice in choices.Highlights)
+            {
+                var captured = choice.Highlight;
+                var hItem = new ToggleMenuFlyoutItem
+                {
+                    Text = ComposeHelpers.FormatHighlightName(captured),
+                    IsChecked = snap.Highlight == captured,
+                };
+                hItem.Click += (_, _) => RunBodyFormat(c => _bridge.SetHighlight(BodyRichEditBox, c, captured, ActiveTheme));
+                hlSub.Items.Add(hItem);
+            }
+            FormatMoreFlyout.Items.Add(hlSub);
+        }
+
+        if (!hasAlign)
+        {
+            var alignSub = new MenuFlyoutSubItem { Text = "Alignment" };
+            PopulateAlignMenuItems(alignSub.Items, snap.Align);
+            FormatMoreFlyout.Items.Add(alignSub);
+        }
+
+        if (!hasIndents)
+        {
+            var outdentItem = new MenuFlyoutItem { Text = "Decrease Indentation" };
+            outdentItem.Click += (_, _) => RunBodyFormat(c => _bridge.IndentSelection(BodyRichEditBox, c, -1, ActiveTheme));
+            FormatMoreFlyout.Items.Add(outdentItem);
+
+            var indentItem = new MenuFlyoutItem { Text = "Increase Indentation" };
+            indentItem.Click += (_, _) => RunBodyFormat(c => _bridge.IndentSelection(BodyRichEditBox, c, 1, ActiveTheme));
+            FormatMoreFlyout.Items.Add(indentItem);
+        }
+
+        if (FormatMoreFlyout.Items.Count > 0)
+        {
+            FormatMoreFlyout.Items.Add(new MenuFlyoutSeparator());
+        }
+
+        var quoteItem = new ToggleMenuFlyoutItem { Text = "Quote", IsChecked = snap.LineKind == LineKind.Quote };
+        quoteItem.Click += (_, _) => RunBodyFormat(c => _bridge.ToggleBlock(BodyRichEditBox, c, LineKind.Quote, ActiveTheme));
+        FormatMoreFlyout.Items.Add(quoteItem);
+
+        var linkItem = new MenuFlyoutItem { Text = snap.HasLink ? "Edit Link…" : "Add Link…" };
+        linkItem.Click += (_, _) => _ = ShowLinkDialogAsync();
+        FormatMoreFlyout.Items.Add(linkItem);
+
+        var clearItem = new MenuFlyoutItem { Text = "Clear Formatting" };
+        clearItem.Click += (_, _) => RunBodyFormat(c => _bridge.ClearFormatting(BodyRichEditBox, c, ActiveTheme));
+        FormatMoreFlyout.Items.Add(clearItem);
+    }
+
+    private void OnImageSizeFlyoutOpening(object? sender, object e)
+    {
+        _openFlyoutCount++;
+        ImageSizeFlyout.Items.Clear();
+        if (_draft is null || _messageSizes.Length == 0) return;
+
+        foreach (var option in _messageSizes)
+        {
+            var captured = option.Size;
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = ComposeHelpers.FormatImageSizeOptionLabel(option),
+                IsChecked = _draft.ImageSize == captured,
+            };
+            item.Click += (_, _) => ChooseImageSize(captured);
+            ImageSizeFlyout.Items.Add(item);
+        }
+    }
+
+    private void OnUseFittingImageSizeClick(object sender, RoutedEventArgs e)
+    {
+        if (_fittingImageSize is { } size)
+        {
+            ChooseImageSize(size);
+        }
+    }
 
     private void OnColorFlyoutOpening(object? sender, object e)
     {
@@ -2065,7 +2747,6 @@ public sealed partial class ComposeView : UserControl
     private void OnAttachClick(object sender, RoutedEventArgs e) => _ = AttachFilesAsync();
     private void OnDismissErrorClick(object sender, RoutedEventArgs e) => HideError();
     private void OnSendClick(object sender, RoutedEventArgs e) => SendMessage(sendAt: null, scheduleLabel: null);
-    private void OnSaveCloseClick(object sender, RoutedEventArgs e) => CloseAndSave();
     private void OnDiscardClick(object sender, RoutedEventArgs e) => DiscardCurrentDraft();
 
     private void OnSnippetFlyoutOpening(object? sender, object e)
@@ -2159,6 +2840,7 @@ public sealed partial class ComposeView : UserControl
     {
         _unloaded = true;
         _autosaveTimer?.Stop();
+        _imageSizeTimer?.Stop();
         DisposeAiTask(cancel: true);
     }
 

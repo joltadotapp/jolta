@@ -25,6 +25,8 @@ internal readonly record struct RichFormatSnapshot(
     string? LinkUrl,
     LineKind LineKind,
     TextAlign Align,
+    TextFont? Font,
+    TextSize? Size,
     TextColor? Color,
     TextHighlight? Highlight);
 
@@ -52,6 +54,8 @@ internal sealed class RichBodyBridge
     private FormatChoices? _choices;
 
     private readonly record struct InlineImageEntry(string Key, string Path, string Name);
+
+    public bool HasInlineImages => _imageOrder.Count > 0;
 
     public FormatChoices GetChoices(Core core)
     {
@@ -150,6 +154,7 @@ internal sealed class RichBodyBridge
                     int brPos = GetContentEnd(doc);
                     var brRange = doc.GetRange(brPos, brPos);
                     brRange.SetText(TextSetOptions.None, "\r");
+                    ResetCharacterFormat(brRange.CharacterFormat, theme);
                 }
             }
 
@@ -484,6 +489,181 @@ internal sealed class RichBodyBridge
         }
     }
 
+    public void SetFont(RichEditBox editor, Core core, TextFont? font)
+    {
+        var choices = GetChoices(core);
+        string family = font is { } f ? GetFontFamily(choices, f) : "Segoe UI";
+        var doc = editor.Document;
+        var sel = doc.Selection;
+
+        if (sel.Length == 0)
+        {
+            sel.CharacterFormat.Name = family;
+            return;
+        }
+
+        doc.BeginUndoGroup();
+        try
+        {
+            foreach (var piece in GetStyleableSelectionPieces(doc, core))
+            {
+                piece.CharacterFormat.Name = family;
+            }
+        }
+        finally
+        {
+            doc.EndUndoGroup();
+        }
+    }
+
+    public void SetSize(RichEditBox editor, Core core, TextSize? size)
+    {
+        var choices = GetChoices(core);
+        float normalPx = choices.NormalPx > 0 ? choices.NormalPx : BaseFontSizePx;
+        float px = size is { } s ? GetSizePx(choices, s) : normalPx;
+        float pt = px * PxToPoints;
+        var doc = editor.Document;
+        var sel = doc.Selection;
+
+        if (sel.Length == 0)
+        {
+            sel.CharacterFormat.Size = pt;
+            return;
+        }
+
+        doc.BeginUndoGroup();
+        try
+        {
+            foreach (var piece in GetStyleableSelectionPieces(doc, core))
+            {
+                piece.CharacterFormat.Size = pt;
+            }
+        }
+        finally
+        {
+            doc.EndUndoGroup();
+        }
+    }
+
+    public void StepSize(RichEditBox editor, Core core, int delta)
+    {
+        TextSize?[] ordered = [TextSize.Small, null, TextSize.Large, TextSize.Huge];
+        var choices = GetChoices(core);
+        var current = ReadSize(editor.Document.Selection.CharacterFormat.Size, choices);
+        int idx = Array.IndexOf(ordered, current);
+        if (idx < 0) idx = 1;
+        int next = Math.Clamp(idx + delta, 0, ordered.Length - 1);
+        SetSize(editor, core, ordered[next]);
+    }
+
+    public void SetAlign(RichEditBox editor, Core core, TextAlign align)
+    {
+        var choices = GetChoices(core);
+        var doc = editor.Document;
+        var paras = GetSelectedParagraphBounds(doc);
+        if (paras.Count == 0) return;
+
+        doc.BeginUndoGroup();
+        try
+        {
+            foreach (var (start, contentEnd) in paras)
+            {
+                var r = doc.GetRange(start, Math.Max(start, contentEnd));
+                byte indent = ReadIndent(r.ParagraphFormat, choices.MaxIndent);
+                ApplyParagraphFormat(r, indent, align);
+            }
+        }
+        finally
+        {
+            doc.EndUndoGroup();
+        }
+    }
+
+    /// <summary>
+    /// Walks all existing runs in <see cref="RichEditBox"/> when switching themes or palettes,
+    /// updating plain runs to <see cref="GraphiteTheme.Text"/> on <see cref="GraphiteTheme.Reader"/>
+    /// while preserving explicit <see cref="TextColor"/> and <see cref="TextHighlight"/> runs.
+    /// Never assigns transparent (<c>A = 0</c>) to <c>BackgroundColor</c> because WinUI RichEdit
+    /// ignores alpha and paints opaque black (<c>COLORREF 0x000000</c>).
+    /// </summary>
+    public void ApplyTheme(RichEditBox editor, Core core, GraphiteTheme newTheme, GraphiteTheme? previousTheme = null)
+    {
+        var choices = GetChoices(core);
+        var doc = editor.Document;
+        var prev = previousTheme ?? newTheme;
+        Color ink = ParseHexColor(choices.Ink, Color.FromArgb(0xFF, 0x1F, 0x1F, 0x1F));
+
+        int selStart = doc.Selection.StartPosition;
+        int selEnd = doc.Selection.EndPosition;
+        uint savedUndoLimit = doc.UndoLimit;
+
+        doc.BatchDisplayUpdates();
+        try
+        {
+            doc.UndoLimit = 0;
+            ApplyDefaultFormat(doc, newTheme);
+
+            int docEnd = GetContentEnd(doc);
+            int pos = 0;
+            while (pos < docEnd)
+            {
+                var run = doc.GetRange(pos, pos);
+                run.MoveEnd(TextRangeUnit.CharacterFormat, 1);
+                int runEnd = Math.Min(run.EndPosition, docEnd);
+                if (runEnd <= pos) runEnd = Math.Min(pos + 1, docEnd);
+                run.EndPosition = runEnd;
+
+                var cf = run.CharacterFormat;
+                if (cf.Hidden != FormatEffect.On)
+                {
+                    var hl = ReadHighlight(cf.BackgroundColor, choices, prev)
+                             ?? ReadHighlight(cf.BackgroundColor, choices, newTheme);
+                    if (hl is null)
+                    {
+                        cf.BackgroundColor = newTheme.Reader;
+                    }
+
+                    bool isLink = !string.IsNullOrEmpty(UnquoteLink(run.Link));
+                    var explicitColor = ReadTextColor(cf.ForegroundColor, choices, prev);
+                    if (explicitColor is null)
+                    {
+                        if (hl is not null)
+                        {
+                            cf.ForegroundColor = ink;
+                        }
+                        else if (!isLink)
+                        {
+                            cf.ForegroundColor = newTheme.Text;
+                        }
+                    }
+                }
+
+                pos = runEnd;
+            }
+
+            doc.Selection.SetRange(Math.Clamp(selStart, 0, docEnd), Math.Clamp(selEnd, 0, docEnd));
+            if (selStart == selEnd)
+            {
+                var scf = doc.Selection.CharacterFormat;
+                var selHl = ReadHighlight(scf.BackgroundColor, choices, prev)
+                            ?? ReadHighlight(scf.BackgroundColor, choices, newTheme);
+                if (selHl is null)
+                {
+                    scf.BackgroundColor = newTheme.Reader;
+                }
+                if (ReadTextColor(scf.ForegroundColor, choices, prev) is null)
+                {
+                    scf.ForegroundColor = selHl is not null ? ink : newTheme.Text;
+                }
+            }
+        }
+        finally
+        {
+            doc.UndoLimit = savedUndoLimit == 0 ? 100u : savedUndoLimit;
+            doc.ApplyDisplayUpdates();
+        }
+    }
+
     public void SetTextColor(RichEditBox editor, Core core, TextColor? color, GraphiteTheme theme)
     {
         var choices = GetChoices(core);
@@ -493,7 +673,7 @@ internal sealed class RichBodyBridge
 
         if (sel.Length == 0)
         {
-            if (color is null && ReadHighlight(sel.CharacterFormat.BackgroundColor, choices) is not null)
+            if (color is null && ReadHighlight(sel.CharacterFormat.BackgroundColor, choices, theme) is not null)
                 target = ParseHexColor(choices.Ink, theme.Text);
             sel.CharacterFormat.ForegroundColor = target;
             return;
@@ -504,7 +684,7 @@ internal sealed class RichBodyBridge
         {
             foreach (var piece in GetStyleableSelectionPieces(doc, core))
             {
-                if (color is null && ReadHighlight(piece.CharacterFormat.BackgroundColor, choices) is not null)
+                if (color is null && ReadHighlight(piece.CharacterFormat.BackgroundColor, choices, theme) is not null)
                     piece.CharacterFormat.ForegroundColor = ParseHexColor(choices.Ink, theme.Text);
                 else
                     piece.CharacterFormat.ForegroundColor = target;
@@ -521,7 +701,9 @@ internal sealed class RichBodyBridge
         var choices = GetChoices(core);
         var doc = editor.Document;
         var sel = doc.Selection;
-        Color bg = highlight is { } h ? ParseHighlightChoice(choices, h) : Color.FromArgb(0, 0, 0, 0);
+        // WinUI RichEdit ignores alpha on BackgroundColor (A=0 paints opaque black COLORREF 0x000000);
+        // use opaque theme.Reader to clear highlight cleanly.
+        Color bg = highlight is { } h ? ParseHighlightChoice(choices, h) : theme.Reader;
         Color ink = ParseHexColor(choices.Ink, Color.FromArgb(0xFF, 0x1F, 0x1F, 0x1F));
 
         void ApplyTo(ITextCharacterFormat cf)
@@ -1157,8 +1339,10 @@ internal sealed class RichBodyBridge
             align = ReadAlign(pr.ParagraphFormat);
         }
 
+        var font = ReadFont(cf.Name, choices);
+        var size = ReadSize(cf.Size, choices);
         var color = ReadTextColor(cf.ForegroundColor, choices, theme);
-        var highlight = ReadHighlight(cf.BackgroundColor, choices);
+        var highlight = ReadHighlight(cf.BackgroundColor, choices, theme);
 
         return new RichFormatSnapshot(
             Bold: bold,
@@ -1170,6 +1354,8 @@ internal sealed class RichBodyBridge
             LinkUrl: linkUrl,
             LineKind: lineKind,
             Align: align,
+            Font: font,
+            Size: size,
             Color: color,
             Highlight: highlight);
     }
@@ -1279,7 +1465,7 @@ internal sealed class RichBodyBridge
 
         TextFont? font = ReadFont(cf.Name, choices);
         TextSize? size = ReadSize(cf.Size, choices);
-        TextHighlight? highlight = ReadHighlight(cf.BackgroundColor, choices);
+        TextHighlight? highlight = ReadHighlight(cf.BackgroundColor, choices, theme);
         TextColor? color = ReadTextColor(cf.ForegroundColor, choices, theme);
 
         spans.Add(new TextSpan(
@@ -1312,14 +1498,16 @@ internal sealed class RichBodyBridge
         cf.Underline = UnderlineType.None;
         cf.Strikethrough = FormatEffect.Off;
         cf.ForegroundColor = theme.Text;
-        cf.BackgroundColor = Color.FromArgb(0, 0, 0, 0);
+        // WinUI RichEdit ignores alpha on BackgroundColor (A=0 renders solid black COLORREF 0x000000).
+        cf.BackgroundColor = theme.Reader;
     }
 
     private static void ApplySpanFormat(ITextRange range, TextSpan span, GraphiteTheme theme, FormatChoices choices)
     {
         var cf = range.CharacterFormat;
         cf.Name = span.Font is { } f ? GetFontFamily(choices, f) : "Segoe UI";
-        float px = span.Size is { } s ? GetSizePx(choices, s) : BaseFontSizePx;
+        float normalPx = choices.NormalPx > 0 ? choices.NormalPx : BaseFontSizePx;
+        float px = span.Size is { } s ? GetSizePx(choices, s) : normalPx;
         cf.Size = px * PxToPoints;
         cf.Bold = span.Bold ? FormatEffect.On : FormatEffect.Off;
         cf.Italic = span.Italic ? FormatEffect.On : FormatEffect.Off;
@@ -1332,7 +1520,7 @@ internal sealed class RichBodyBridge
         }
         else
         {
-            cf.BackgroundColor = Color.FromArgb(0, 0, 0, 0);
+            cf.BackgroundColor = theme.Reader;
         }
 
         if (span.Color is { } c)
@@ -1599,15 +1787,20 @@ internal sealed class RichBodyBridge
         return bestDiff <= 4f ? best : null;
     }
 
-    public static Color ParseHexColor(string hex, Color fallback)
+    public static Color ParseHexColor(string hex, Color fallback) =>
+        TryParseHexColor(hex, out var parsed) ? parsed : fallback;
+
+    public static bool TryParseHexColor(string? hex, out Color color)
     {
-        if (string.IsNullOrWhiteSpace(hex)) return fallback;
+        color = default;
+        if (string.IsNullOrWhiteSpace(hex)) return false;
         string s = hex.Trim().TrimStart('#');
         if (s.Length == 6 && uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgb))
         {
-            return Color.FromArgb(0xFF, (byte)((rgb >> 16) & 0xFF), (byte)((rgb >> 8) & 0xFF), (byte)(rgb & 0xFF));
+            color = Color.FromArgb(0xFF, (byte)((rgb >> 16) & 0xFF), (byte)((rgb >> 8) & 0xFF), (byte)(rgb & 0xFF));
+            return true;
         }
-        return fallback;
+        return false;
     }
 
     private static Color ParseColorChoice(FormatChoices choices, TextColor color, Color fallback)
@@ -1637,18 +1830,19 @@ internal sealed class RichBodyBridge
 
         foreach (var c in choices.Colors)
         {
-            if (ColorsClose(color, ParseHexColor(c.Hex, color)))
+            if (TryParseHexColor(c.Hex, out var choiceColor) && ColorsClose(color, choiceColor))
                 return c.Color;
         }
         return null;
     }
 
-    private static TextHighlight? ReadHighlight(Color bg, FormatChoices choices)
+    private static TextHighlight? ReadHighlight(Color bg, FormatChoices choices, GraphiteTheme theme)
     {
         if (bg.A == 0) return null;
+        if (ColorsClose(bg, theme.Reader) || ColorsClose(bg, theme.Bg)) return null;
         foreach (var h in choices.Highlights)
         {
-            if (ColorsClose(bg, ParseHexColor(h.Hex, bg)))
+            if (TryParseHexColor(h.Hex, out var choiceColor) && ColorsClose(bg, choiceColor))
                 return h.Highlight;
         }
         return null;

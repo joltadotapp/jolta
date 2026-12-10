@@ -5,19 +5,19 @@
     xmlns:local="using:Jolta.Compose">
 
     <Grid x:Name="RootGrid"
-          MinHeight="36"
+          MinHeight="38"
           Background="Transparent"
           PointerPressed="OnRootPointerPressed">
         <local:ChipWrapPanel x:Name="ChipsHostPanel"
                              HorizontalSpacing="6"
                              VerticalSpacing="4"
-                             Padding="0,5,0,5">
+                             Padding="0,6,0,6">
             <TextBox x:Name="EntryBox"
                      MinWidth="110"
-                     MinHeight="24"
-                     FontSize="13"
+                     MinHeight="26"
+                     FontSize="13.5"
                      BorderThickness="0"
-                     Padding="2,2,2,2"
+                     Padding="0,2,2,2"
                      VerticalAlignment="Center"
                      TextChanged="OnEntryTextChanged"
                      PreviewKeyDown="OnEntryPreviewKeyDown"

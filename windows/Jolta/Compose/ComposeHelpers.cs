@@ -1,5 +1,6 @@
 using System.Globalization;
 using JoltaFFI;
+using Windows.UI;
 
 namespace Jolta.Compose;
 
@@ -24,6 +25,122 @@ internal static class ComposeHelpers
         Attachments: [],
         DraftId: null,
         ImageSize: ImageSizeChoice.Actual);
+
+    public static bool HasAnyRecipient(string? to, string? cc, string? bcc) =>
+        !string.IsNullOrWhiteSpace(to) ||
+        !string.IsNullOrWhiteSpace(cc) ||
+        !string.IsNullOrWhiteSpace(bcc);
+
+    public static string ToCssHex(Color color) => $"#{color.R:x2}{color.G:x2}{color.B:x2}";
+
+    public static string FormatFontName(TextFont? font) => font switch
+    {
+        null => "Default",
+        TextFont.Arial => "Arial",
+        TextFont.Verdana => "Verdana",
+        TextFont.Tahoma => "Tahoma",
+        TextFont.Trebuchet => "Trebuchet MS",
+        TextFont.Georgia => "Georgia",
+        TextFont.Times => "Times New Roman",
+        TextFont.Courier => "Courier New",
+        _ => "Default",
+    };
+
+    public static string FormatSizeName(TextSize? size) => size switch
+    {
+        TextSize.Small => "Small",
+        null => "Normal",
+        TextSize.Large => "Large",
+        TextSize.Huge => "Huge",
+        _ => "Normal",
+    };
+
+    public static string FormatColorName(TextColor color) => color switch
+    {
+        TextColor.Red => "Red",
+        TextColor.Orange => "Orange",
+        TextColor.Green => "Green",
+        TextColor.Teal => "Teal",
+        TextColor.Blue => "Blue",
+        TextColor.Purple => "Purple",
+        TextColor.Pink => "Pink",
+        TextColor.Gray => "Gray",
+        _ => color.ToString(),
+    };
+
+    public static string FormatHighlightName(TextHighlight highlight) => highlight switch
+    {
+        TextHighlight.Yellow => "Yellow",
+        TextHighlight.Green => "Green",
+        TextHighlight.Blue => "Blue",
+        TextHighlight.Pink => "Pink",
+        TextHighlight.Orange => "Orange",
+        TextHighlight.Purple => "Purple",
+        _ => highlight.ToString(),
+    };
+
+    public static string FormatImageSizeName(ImageSizeChoice size) => size switch
+    {
+        ImageSizeChoice.Small => "Small",
+        ImageSizeChoice.Medium => "Medium",
+        ImageSizeChoice.Large => "Large",
+        ImageSizeChoice.Actual => "Actual Size",
+        _ => "Actual Size",
+    };
+
+    public static string FormatByteSize(ulong bytes) =>
+        FormatByteSize(bytes > long.MaxValue ? long.MaxValue : (long)bytes);
+
+    public static string FormatImageSizeOptionLabel(MessageSize option)
+    {
+        string side = option.LongestSide is { } px ? $" ({px} px)" : "";
+        string suffix = option.Fits ? "" : " · too large";
+        return $"{FormatImageSizeName(option.Size)}{side} · {FormatByteSize(option.Bytes)}{suffix}";
+    }
+
+    /// <summary>
+    /// Extracts the optional format band hex color and short label from <see cref="Core.FileIconSvg"/>
+    /// so WinUI 3 can render the exact same 20×24 page icon crisply without relying on Direct2D SVG text.
+    /// </summary>
+    public static (string? BandHex, string Label) ParseFileIconSvgMetadata(string? svg)
+    {
+        if (string.IsNullOrEmpty(svg)) return (null, "");
+
+        string? bandHex = null;
+        int rectIdx = svg.IndexOf("<rect ", StringComparison.Ordinal);
+        if (rectIdx >= 0)
+        {
+            int rectEnd = svg.IndexOf("/>", rectIdx, StringComparison.Ordinal);
+            if (rectEnd > rectIdx)
+            {
+                const string fillMarker = "fill=\"";
+                int fillIdx = svg.IndexOf(fillMarker, rectIdx, rectEnd - rectIdx, StringComparison.Ordinal);
+                if (fillIdx >= 0)
+                {
+                    int valStart = fillIdx + fillMarker.Length;
+                    int valEnd = svg.IndexOf('"', valStart);
+                    if (valEnd > valStart && valEnd < rectEnd)
+                    {
+                        bandHex = svg[valStart..valEnd];
+                    }
+                }
+            }
+        }
+
+        string label = "";
+        int textIdx = svg.IndexOf("<text ", StringComparison.Ordinal);
+        if (textIdx >= 0)
+        {
+            int gt = svg.IndexOf('>', textIdx);
+            int close = gt >= 0 ? svg.IndexOf("</text>", gt, StringComparison.Ordinal) : -1;
+            if (gt >= 0 && close > gt)
+            {
+                label = svg[(gt + 1)..close].Trim();
+            }
+        }
+
+        return (bandHex, label);
+    }
 
     public static bool IsEmpty(ComposeData draft) =>
         string.IsNullOrWhiteSpace(draft.To) &&

@@ -436,11 +436,11 @@ public sealed partial class RecipientChipInput : UserControl
             var chip = new Border
             {
                 Child = contentStack,
-                Height = 23,
-                Padding = new Thickness(8, 0, 3, 0),
-                CornerRadius = new CornerRadius(11.5),
+                Height = 24,
+                Padding = new Thickness(9, 0, 4, 0),
+                CornerRadius = new CornerRadius(12),
                 BorderThickness = new Thickness(1),
-                Background = t.RaiseBrush,
+                Background = t.IsDark ? t.RaiseBrush : t.BgBrush,
                 BorderBrush = t.LineBrush,
                 VerticalAlignment = VerticalAlignment.Center,
             };
