@@ -17,6 +17,8 @@ param(
 
     [switch]$Public,
 
+    [switch]$PortableOnly,
+
     [string]$FeedBaseUrl = "https://jolta.app/updates/windows/",
 
     [switch]$SkipCore,
@@ -85,8 +87,8 @@ if ($Public) {
     if (-not $Version.Trim()) {
         throw "-Public requires an explicit -Version (for example, -Version 0.7.13)."
     }
-    if (-not $ShouldSign) {
-        throw "-Public requires a signed release (-CertThumbprint or -PfxPath). Windows App Installer refuses unsigned MSIX packages."
+    if (-not $ShouldSign -and -not $PortableOnly) {
+        throw "-Public requires a signed release (-CertThumbprint or -PfxPath), or pass -PortableOnly to publish portable ZIPs only. Windows App Installer refuses unsigned MSIX packages."
     }
     if ($AllowMissingOAuth) {
         throw "-AllowMissingOAuth cannot be used with -Public releases."
@@ -111,7 +113,11 @@ function Resolve-OAuthClients {
     param([string]$ExplicitFile)
     $file = $ExplicitFile
     if (-not $file -and $env:JOLTA_CLIENTS_FILE) { $file = $env:JOLTA_CLIENTS_FILE }
-    if (-not $file) { $file = Join-Path $env:USERPROFILE "jolta-devid\oauth-clients.env" }
+    if (-not $file) {
+        $devidFile = Join-Path $env:USERPROFILE "jolta-devid\oauth-clients.env"
+        $localAppFile = Join-Path $env:LOCALAPPDATA "Jolta\oauth-clients.env"
+        $file = if (Test-Path $devidFile) { $devidFile } elseif (Test-Path $localAppFile) { $localAppFile } else { $devidFile }
+    }
 
     $googleId = if ($env:JOLTA_GOOGLE_CLIENT_ID) { $env:JOLTA_GOOGLE_CLIENT_ID.Trim() } else { Read-EnvValueFromFile -FilePath $file -Key "GOOGLE_CLIENT_ID" }
     $googleSecret = if ($env:JOLTA_GOOGLE_CLIENT_SECRET) { $env:JOLTA_GOOGLE_CLIENT_SECRET.Trim() } else { Read-EnvValueFromFile -FilePath $file -Key "GOOGLE_CLIENT_SECRET" }
@@ -417,9 +423,12 @@ if (-not $OAuth.Complete) {
 
 $MsixVersion = Resolve-MsixVersion -RequestedVersion $Version -RepoRoot $Root
 $TagVersion = if ($Version.Trim()) { $Version.Trim() -replace '^v', '' } else { $MsixVersion }
-$MakeAppx = Find-WindowsSdkTool "makeappx.exe"
-if (-not $MakeAppx) {
-    throw "makeappx.exe not found. Install the Windows 10/11 SDK."
+$MakeAppx = $null
+if (-not $PortableOnly) {
+    $MakeAppx = Find-WindowsSdkTool "makeappx.exe"
+    if (-not $MakeAppx) {
+        throw "makeappx.exe not found. Install the Windows 10/11 SDK."
+    }
 }
 
 $SignTool = $null
@@ -485,9 +494,9 @@ if ($Public) {
         $TagExists = $true
     }
     foreach ($a in $ArchList) {
-        $publishedMsixUrl = "${PublicFeedUrl}Jolta-$MsixVersion-$a.msix"
-        if (Test-RemoteUrlExists -Url $publishedMsixUrl) {
-            throw "Jolta $MsixVersion ($a) is already published at $publishedMsixUrl; pick a new version."
+        $publishedUrl = if ($PortableOnly) { "${PublicFeedUrl}Jolta-$MsixVersion-$a-portable.zip" } else { "${PublicFeedUrl}Jolta-$MsixVersion-$a.msix" }
+        if (Test-RemoteUrlExists -Url $publishedUrl) {
+            throw "Jolta $MsixVersion ($a) is already published at $publishedUrl; pick a new version."
         }
     }
 }
@@ -513,8 +522,10 @@ Write-Host "  Arch:      $($ArchList -join ', ')"
 Write-Host "  Feed URL:  $FeedBaseUrl"
 Write-Host "  Publisher: $ResolvedPublisher"
 Write-Host "  Signing:   $(if ($ShouldSign) { 'enabled' } else { 'unsigned (sideload/dev)' })"
-Write-Host "  Publish:   $(if ($Public) { 'public (jolta.app R2 + GitHub)' } else { 'local only' })"
-Write-Host "  MakeAppx:  $MakeAppx"
+Write-Host "  Publish:   $(if ($Public) { if ($PortableOnly) { 'public portable ZIPs (jolta.app R2 + GitHub)' } else { 'public (jolta.app R2 + GitHub)' } } else { 'local only' })"
+if ($MakeAppx) {
+    Write-Host "  MakeAppx:  $MakeAppx"
+}
 Write-Host "  Output:    $OutputDir"
 
 $ProducedFiles = New-Object System.Collections.Generic.List[string]
@@ -577,7 +588,7 @@ try {
             $stagedFfi = Join-Path $stageDir "jolta_ffi.dll"
             Copy-Item -Force $ffiSrc $stagedFfi
             Assert-PeArchitecture -FilePath $stagedFfi -ExpectedArch $a
-            if ($OAuth.Complete -and $SkipCore) {
+            if ($OAuth.Complete) {
                 Assert-DllContainsOAuthClients -DllPath $stagedFfi -OAuth $OAuth
             }
 
@@ -710,36 +721,40 @@ try {
             )
             $ProducedFiles.Add($zipPath)
 
-            # Render AppxManifest.xml from template and pack MSIX.
-            $manifestContent = (Get-Content -Path $ManifestTemplate -Raw) `
-                -replace '\{\{VERSION\}\}', $MsixVersion `
-                -replace '\{\{ARCH\}\}', $a `
-                -replace '\{\{PUBLISHER\}\}', $XmlPublisher `
-                -replace '\{\{TOAST_ACTIVATOR_CLSID\}\}', $ToastActivatorClsid
-            Write-Utf8NoBom -Path (Join-Path $stageDir "AppxManifest.xml") -Content $manifestContent
+            $msixPath = $null
+            $appInstallerPath = $null
+            if (-not $PortableOnly) {
+                # Render AppxManifest.xml from template and pack MSIX.
+                $manifestContent = (Get-Content -Path $ManifestTemplate -Raw) `
+                    -replace '\{\{VERSION\}\}', $MsixVersion `
+                    -replace '\{\{ARCH\}\}', $a `
+                    -replace '\{\{PUBLISHER\}\}', $XmlPublisher `
+                    -replace '\{\{TOAST_ACTIVATOR_CLSID\}\}', $ToastActivatorClsid
+                Write-Utf8NoBom -Path (Join-Path $stageDir "AppxManifest.xml") -Content $manifestContent
 
-            $msixPath = Join-Path $OutputDir "Jolta-$MsixVersion-$a.msix"
-            if (Test-Path $msixPath) { Remove-Item -Force $msixPath }
-            Write-Host "Packing MSIX: $(Split-Path -Leaf $msixPath)..."
-            & $MakeAppx pack /o /d $stageDir /p $msixPath
-            if ($LASTEXITCODE -ne 0) {
-                throw "makeappx.exe failed for $a (exit code $LASTEXITCODE)."
+                $msixPath = Join-Path $OutputDir "Jolta-$MsixVersion-$a.msix"
+                if (Test-Path $msixPath) { Remove-Item -Force $msixPath }
+                Write-Host "Packing MSIX: $(Split-Path -Leaf $msixPath)..."
+                & $MakeAppx pack /o /d $stageDir /p $msixPath
+                if ($LASTEXITCODE -ne 0) {
+                    throw "makeappx.exe failed for $a (exit code $LASTEXITCODE)."
+                }
+
+                if ($ShouldSign) {
+                    Invoke-SignFile -SignToolPath $SignTool -FilePath $msixPath -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -TsUrl $TimestampUrl
+                }
+                $ProducedFiles.Add($msixPath)
+
+                # Render AppInstaller auto-update feed XML.
+                $appInstallerContent = (Get-Content -Path $AppInstallerTemplate -Raw) `
+                    -replace '\{\{FEED_BASE_URL\}\}', $XmlFeedBaseUrl `
+                    -replace '\{\{VERSION\}\}', $MsixVersion `
+                    -replace '\{\{ARCH\}\}', $a `
+                    -replace '\{\{PUBLISHER\}\}', $XmlPublisher
+                $appInstallerPath = Join-Path $OutputDir "Jolta-$a.appinstaller"
+                Write-Utf8NoBom -Path $appInstallerPath -Content $appInstallerContent
+                $ProducedFiles.Add($appInstallerPath)
             }
-
-            if ($ShouldSign) {
-                Invoke-SignFile -SignToolPath $SignTool -FilePath $msixPath -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -TsUrl $TimestampUrl
-            }
-            $ProducedFiles.Add($msixPath)
-
-            # Render AppInstaller auto-update feed XML.
-            $appInstallerContent = (Get-Content -Path $AppInstallerTemplate -Raw) `
-                -replace '\{\{FEED_BASE_URL\}\}', $XmlFeedBaseUrl `
-                -replace '\{\{VERSION\}\}', $MsixVersion `
-                -replace '\{\{ARCH\}\}', $a `
-                -replace '\{\{PUBLISHER\}\}', $XmlPublisher
-            $appInstallerPath = Join-Path $OutputDir "Jolta-$a.appinstaller"
-            Write-Utf8NoBom -Path $appInstallerPath -Content $appInstallerContent
-            $ProducedFiles.Add($appInstallerPath)
 
             $ArchArtifacts[$a] = @{
                 Msix         = $msixPath
@@ -778,9 +793,11 @@ try {
         # Upload versioned immutable packages first so the live .appinstaller feeds never point at 404s.
         foreach ($a in $ArchList) {
             $art = $ArchArtifacts[$a]
-            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
-                -Key "updates/windows/Jolta-$MsixVersion-$a.msix" `
-                -FilePath $art.Msix -ContentType "application/msix"
+            if (-not $PortableOnly) {
+                Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                    -Key "updates/windows/Jolta-$MsixVersion-$a.msix" `
+                    -FilePath $art.Msix -ContentType "application/msix"
+            }
             Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
                 -Key "updates/windows/Jolta-$MsixVersion-$a-portable.zip" `
                 -FilePath $art.Zip -ContentType "application/zip"
@@ -792,15 +809,17 @@ try {
         # Publish the live auto-update feeds and unversioned latest downloads.
         foreach ($a in $ArchList) {
             $art = $ArchArtifacts[$a]
-            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
-                -Key "updates/windows/Jolta-$a.appinstaller" `
-                -FilePath $art.AppInstaller -ContentType "application/appinstaller"
-            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
-                -Key "download/Jolta-$a.appinstaller" `
-                -FilePath $art.AppInstaller -ContentType "application/appinstaller"
-            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
-                -Key "download/Jolta-$a.msix" `
-                -FilePath $art.Msix -ContentType "application/msix"
+            if (-not $PortableOnly) {
+                Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                    -Key "updates/windows/Jolta-$a.appinstaller" `
+                    -FilePath $art.AppInstaller -ContentType "application/appinstaller"
+                Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                    -Key "download/Jolta-$a.appinstaller" `
+                    -FilePath $art.AppInstaller -ContentType "application/appinstaller"
+                Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                    -Key "download/Jolta-$a.msix" `
+                    -FilePath $art.Msix -ContentType "application/msix"
+            }
             Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
                 -Key "download/Jolta-$a-portable.zip" `
                 -FilePath $art.Zip -ContentType "application/zip"
@@ -808,18 +827,21 @@ try {
 
         Write-Host "Verifying live jolta.app URLs..."
         foreach ($a in $ArchList) {
-            $feedUrl = "${PublicFeedUrl}Jolta-$a.appinstaller"
-            $feedResp = Invoke-WebRequest -Uri $feedUrl -UseBasicParsing -ErrorAction Stop
-            if ($feedResp.Content -notmatch [regex]::Escape("Version=`"$MsixVersion`"") -or
-                $feedResp.Content -notmatch [regex]::Escape("Jolta-$MsixVersion-$a.msix")) {
-                throw "jolta.app does not serve $MsixVersion in $feedUrl."
+            $checkUrls = New-Object System.Collections.Generic.List[string]
+            if (-not $PortableOnly) {
+                $feedUrl = "${PublicFeedUrl}Jolta-$a.appinstaller"
+                $feedResp = Invoke-WebRequest -Uri $feedUrl -UseBasicParsing -ErrorAction Stop
+                if ($feedResp.Content -notmatch [regex]::Escape("Version=`"$MsixVersion`"") -or
+                    $feedResp.Content -notmatch [regex]::Escape("Jolta-$MsixVersion-$a.msix")) {
+                    throw "jolta.app does not serve $MsixVersion in $feedUrl."
+                }
+                $checkUrls.Add("${PublicFeedUrl}Jolta-$MsixVersion-$a.msix")
+                $checkUrls.Add("https://jolta.app/download/Jolta-$a.appinstaller")
+                $checkUrls.Add("https://jolta.app/download/Jolta-$a.msix")
             }
-            foreach ($checkUrl in @(
-                "${PublicFeedUrl}Jolta-$MsixVersion-$a.msix",
-                "https://jolta.app/download/Jolta-$a.appinstaller",
-                "https://jolta.app/download/Jolta-$a.msix",
-                "https://jolta.app/download/Jolta-$a-portable.zip"
-            )) {
+            $checkUrls.Add("${PublicFeedUrl}Jolta-$MsixVersion-$a-portable.zip")
+            $checkUrls.Add("https://jolta.app/download/Jolta-$a-portable.zip")
+            foreach ($checkUrl in $checkUrls) {
                 if (-not (Test-RemoteUrlExists -Url $checkUrl)) {
                     throw "jolta.app does not serve $checkUrl."
                 }
@@ -834,9 +856,11 @@ try {
         $ghAssets = New-Object System.Collections.Generic.List[string]
         foreach ($a in $ArchList) {
             $art = $ArchArtifacts[$a]
-            $ghAssets.Add($art.Msix)
+            if (-not $PortableOnly) {
+                $ghAssets.Add($art.Msix)
+                $ghAssets.Add($art.AppInstaller)
+            }
             $ghAssets.Add($art.Zip)
-            $ghAssets.Add($art.AppInstaller)
         }
         $ghAssets.Add($ghChecksums)
 
@@ -853,7 +877,9 @@ try {
                 if ($LASTEXITCODE -ne 0) {
                     throw "git tag v$TagVersion failed."
                 }
-                & git -C $Root push -q origin "v$TagVersion"
+                $env:GIT_TERMINAL_PROMPT = "0"
+                $env:GCM_INTERACTIVE = "never"
+                & git -C $Root -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -q origin "v$TagVersion"
                 if ($LASTEXITCODE -ne 0) {
                     throw "git push origin v$TagVersion failed."
                 }
@@ -865,10 +891,15 @@ try {
             $notesLines = New-Object System.Collections.Generic.List[string]
             $notesLines.Add("Downloads:")
             $notesLines.Add("- Mac (Apple silicon, macOS 15.4 or later): https://jolta.app/download/Jolta.zip")
-            $notesLines.Add("- Windows x64 (Windows 10 or 11): https://jolta.app/download/Jolta-x64.appinstaller (portable: https://jolta.app/download/Jolta-x64-portable.zip)")
-            $notesLines.Add("- Windows ARM64 (Windows 10 or 11): https://jolta.app/download/Jolta-arm64.appinstaller (portable: https://jolta.app/download/Jolta-arm64-portable.zip)")
-            $notesLines.Add("")
-            $notesLines.Add("Installed copies update themselves.")
+            if ($PortableOnly) {
+                $notesLines.Add("- Windows x64 (Windows 10 or 11, portable zip): https://jolta.app/download/Jolta-x64-portable.zip")
+                $notesLines.Add("- Windows ARM64 (Windows 10 or 11, portable zip): https://jolta.app/download/Jolta-arm64-portable.zip")
+            } else {
+                $notesLines.Add("- Windows x64 (Windows 10 or 11): https://jolta.app/download/Jolta-x64.appinstaller (portable: https://jolta.app/download/Jolta-x64-portable.zip)")
+                $notesLines.Add("- Windows ARM64 (Windows 10 or 11): https://jolta.app/download/Jolta-arm64.appinstaller (portable: https://jolta.app/download/Jolta-arm64-portable.zip)")
+                $notesLines.Add("")
+                $notesLines.Add("Installed copies update themselves.")
+            }
             if ($previousTag) {
                 $notesLines.Add("")
                 $notesLines.Add("Changes since $($previousTag -replace '^v', ''):")
@@ -892,10 +923,12 @@ try {
         }
 
         Write-Host ""
-        Write-Host "Jolta $TagVersion (MSIX $MsixVersion) for Windows ($($ArchList -join ', ')) is public:"
+        Write-Host "Jolta $TagVersion (Windows $MsixVersion, $($ArchList -join ', ')) is public:"
         foreach ($a in $ArchList) {
-            Write-Host "  Feed:     ${PublicFeedUrl}Jolta-$a.appinstaller"
-            Write-Host "  Install:  https://jolta.app/download/Jolta-$a.appinstaller"
+            if (-not $PortableOnly) {
+                Write-Host "  Feed:     ${PublicFeedUrl}Jolta-$a.appinstaller"
+                Write-Host "  Install:  https://jolta.app/download/Jolta-$a.appinstaller"
+            }
             Write-Host "  Portable: https://jolta.app/download/Jolta-$a-portable.zip"
         }
         Write-Host "  GitHub:   v$TagVersion"

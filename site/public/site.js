@@ -444,11 +444,10 @@
   function applyDownloadPlatform(winArch) {
     if (!isWindows) return;
     var isArm = winArch === "arm";
-    var primaryHref = isArm ? "/download/Jolta-arm64.appinstaller" : "/download/Jolta-x64.appinstaller";
+    var primaryHref = isArm ? "/download/Jolta-arm64-portable.zip" : "/download/Jolta-x64-portable.zip";
     var primaryText = isArm ? "Download for Windows (ARM64)" : "Download for Windows";
-    var otherHref = isArm ? "/download/Jolta-x64.appinstaller" : "/download/Jolta-arm64.appinstaller";
+    var otherHref = isArm ? "/download/Jolta-x64-portable.zip" : "/download/Jolta-arm64-portable.zip";
     var otherLabel = isArm ? "x64" : "ARM64";
-    var zipHref = isArm ? "/download/Jolta-arm64-portable.zip" : "/download/Jolta-x64-portable.zip";
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-dl="primary"]'), function (btn) {
       btn.setAttribute("href", primaryHref);
@@ -459,7 +458,6 @@
       var short = el.dataset.dlShort === "1";
       el.innerHTML =
         'Also: <a href="' + otherHref + '">Windows ' + otherLabel + '</a> · ' +
-        '<a href="' + zipHref + '">portable zip</a> · ' +
         '<a href="/download/Jolta.zip">Mac (Apple silicon)</a>.' +
         (short ? "" : " Free · Windows 10/11 and macOS 15.4+. Linux is planned.");
     });

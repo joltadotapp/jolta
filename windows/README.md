@@ -112,9 +112,12 @@ gh auth login
 
 # Build, sign, and publish both arm64 + x64 to jolta.app and GitHub:
 scripts/release.ps1 -Version 0.7.13 -Public -CertThumbprint <SHA1_THUMBPRINT>
+
+# Or publish unsigned portable ZIPs only (before an Authenticode cert is configured):
+scripts/release.ps1 -Version 0.7.13 -Public -PortableOnly
 ```
 
-A `-Public` run requires a clean working tree on a commit already pushed to `origin/main`, an explicit `-Version`, OAuth client IDs, and an Authenticode signing certificate (`-CertThumbprint` or `-PfxPath`). If `scripts/release.sh <version> --public` already created the `v<version>` tag and GitHub release on the same commit, `release.ps1 -Public` attaches the Windows `.msix`, `-portable.zip`, `.appinstaller`, and `SHA256SUMS-windows.txt` files to that release.
+A `-Public` run requires a clean working tree on a commit already pushed to `origin/main`, an explicit `-Version`, OAuth client IDs, and either an Authenticode signing certificate (`-CertThumbprint` or `-PfxPath`) or `-PortableOnly`. If `scripts/release.sh <version> --public` already created the `v<version>` tag and GitHub release on the same commit, `release.ps1 -Public` attaches the Windows artifacts to that release.
 
 ### MSIX AppInstaller Auto-Updates
 
