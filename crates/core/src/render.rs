@@ -765,7 +765,10 @@ where
         let mut file = loop {
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(file) => break file,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        || std::fs::symlink_metadata(&path).is_ok() =>
+                {
                     path = dir.join(format!("{stem} {n}{ext}"));
                     n += 1;
                 }
@@ -1207,6 +1210,21 @@ input[value^="a"] { background: url(http://evil.test/5) }
         assert!(res.is_err(), "expected write error for second attachment, got {res:?}");
         assert!(!first_exists, "earlier exported attachment was not cleaned up after later write failure");
         assert!(!second_exists, "partially written current attachment was not cleaned up after write failure");
+    }
+
+    #[test]
+    fn attachment_export_suffixes_when_directory_has_same_name() {
+        let raw = b"Subject: t\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\nhi\r\n\
+            --b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"report.txt\"\r\n\r\ndata\r\n\
+            --b--\r\n";
+        let dir = std::env::temp_dir().join(format!("jolta-dir-collide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("report.txt")).unwrap();
+        let saved = save_listed(raw, 1, &dir).unwrap();
+        let got_name = saved[0].file_name().unwrap().to_string_lossy().to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got_name, "report 2.txt");
     }
 
     fn view(raw: &[u8]) -> MessageView<'_> {

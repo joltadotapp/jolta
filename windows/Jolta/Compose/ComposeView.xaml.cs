@@ -411,7 +411,11 @@ public sealed partial class ComposeView : UserControl
     public void OpenScheduled(ScheduledInfo scheduled)
     {
         if (_model is null) return;
-        if (IsOpen) CloseAndSave();
+        if (IsOpen || IsAside)
+        {
+            CloseAndSave();
+            if (_draft is not null) return;
+        }
 
         ComposeData? back;
         try
