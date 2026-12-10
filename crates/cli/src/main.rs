@@ -1079,9 +1079,19 @@ async fn ai(jolta: &Jolta, cmd: AiCommand) -> Result<()> {
     let helper = std::env::var_os("JOLTA_AI_HELPER")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            std::env::current_exe()
-                .unwrap_or_default()
-                .with_file_name(format!("jolta-ai{}", std::env::consts::EXE_SUFFIX))
+            let exe = std::env::current_exe().unwrap_or_default();
+            let bin = format!("jolta-ai{}", std::env::consts::EXE_SUFFIX);
+            let adjacent = exe.with_file_name(&bin);
+            if adjacent.exists() {
+                return adjacent;
+            }
+            // Packaged Windows builds place jolta.exe in bin\ and jolta-ai.exe at the package root.
+            if let Some(root_helper) = exe.parent().and_then(|p| p.parent()).map(|p| p.join(&bin)) {
+                if root_helper.exists() {
+                    return root_helper;
+                }
+            }
+            adjacent
         });
     let engine = ai::Ai::new(&jolta.data_dir, helper);
     let start = Instant::now();

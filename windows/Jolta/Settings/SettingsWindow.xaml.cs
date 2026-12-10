@@ -3459,7 +3459,10 @@ public sealed partial class SettingsWindow : Window
     // MARK: - Agents (MCP) Page
     // =========================================================================
 
-    private string McpHelperPath => System.IO.Path.Combine(AppContext.BaseDirectory, "jolta-mcp.exe");
+    // In MSIX, use the stable AppExecutionAlias so agent configs survive app updates.
+    private string McpHelperPath => Platform.WindowsNotifier.IsPackaged
+        ? "jolta-mcp.exe"
+        : System.IO.Path.Combine(AppContext.BaseDirectory, "jolta-mcp.exe");
 
     private void LoadAgentsData()
     {

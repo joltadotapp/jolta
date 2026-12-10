@@ -97,16 +97,30 @@ pub fn attachment_bytes(raw: &[u8], index: usize) -> Option<(String, String, Vec
 /// kept, so a " 2" for a name already taken still fits macOS's 255.
 pub(crate) fn attachment_name(part: &MessagePart) -> String {
     let unsafe_char = |c: char| {
-        matches!(c, '/' | '\\' | ':' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') || c.is_control()
+        matches!(
+            c,
+            '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'
+                | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        ) || c.is_control()
     };
     let name: String = part.attachment_name().unwrap_or_default().chars().map(|c| if unsafe_char(c) { '-' } else { c }).collect();
-    let name = name.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end();
+    let name = name
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if name.is_empty() {
         return "attachment".into();
     }
+    let stem = name.split('.').next().unwrap_or(name);
+    let reserved = matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    );
+    let name = if reserved { format!("_{name}") } else { name.to_string() };
     const MAX: usize = 200;
     if name.len() <= MAX {
-        return name.to_string();
+        return name;
     }
     let ext = match name.rsplit_once('.') {
         Some((_, ext)) if !ext.is_empty() && ext.len() <= 16 => &name[name.len() - ext.len() - 1..],
@@ -116,7 +130,7 @@ pub(crate) fn attachment_name(part: &MessagePart) -> String {
     while !name.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{ext}", name[..end].trim_end())
+    format!("{}{ext}", name[..end].trim_end_matches(|c: char| c == '.' || c.is_whitespace()))
 }
 
 /// MIME type and bytes of the part a `cid:` URL names, for inline images.
@@ -937,7 +951,7 @@ input[value^="a"] { background: url(http://evil.test/5) }
 
     #[test]
     fn every_attachment_name_handed_out_is_a_plain_file_name() {
-        let names: Vec<String> = ["../x", "/etc/passwd", "a\\b", "", ".", "..", "..\\..\\x", "a\u{1}b\nc", "notes\u{202E}fdp.exe", "C:x"]
+        let names: Vec<String> = ["../x", "/etc/passwd", "a\\b", "", ".", "..", "..\\..\\x", "a\u{1}b\nc", "notes\u{202E}fdp.exe", "C:x", "Q4 | final.pdf", "report..", "CON.txt"]
             .iter()
             .map(|s| s.to_string())
             .chain([format!("{}.pdf", "a".repeat(1000)), "é".repeat(400), ". ..".into()])
@@ -959,7 +973,7 @@ input[value^="a"] { background: url(http://evil.test/5) }
             assert!(name.len() <= 255, "{} bytes", name.len());
             assert_eq!(dir.join(name).parent(), Some(dir.as_path()), "{name:?}");
         }
-        assert!(listed[10].ends_with(".pdf"), "a long name keeps its extension: {}", listed[10]);
+        assert!(listed[13].ends_with(".pdf"), "a long name keeps its extension: {}", listed[13]);
 
         let saved = save_listed(&raw, 1, &dir).unwrap();
         assert_eq!(saved.len(), names.len());

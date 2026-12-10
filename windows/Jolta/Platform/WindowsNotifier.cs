@@ -202,6 +202,10 @@ public sealed class WindowsNotifier : IDisposable
             var arguments = args.Arguments;
             if (arguments is not null)
             {
+                if (arguments.ContainsKey(CalendarReminderScheduler.ArgReminderId))
+                {
+                    return;
+                }
                 if (arguments.TryGetValue(ArgAction, out var a) && !string.IsNullOrWhiteSpace(a))
                 {
                     action = a;
@@ -219,7 +223,12 @@ public sealed class WindowsNotifier : IDisposable
         }
         catch
         {
-            // Fall back to default open action if activation arguments cannot be read.
+            return;
+        }
+
+        if (string.IsNullOrEmpty(noticeId))
+        {
+            return;
         }
 
         _dispatcher.TryEnqueue(() => DispatchActivation(action, noticeId, threadId));
@@ -285,6 +294,12 @@ public sealed class WindowsNotifier : IDisposable
 
             var manager = AppNotificationManager.Default;
             manager.NotificationInvoked += OnNotificationInvoked;
+
+            if (Program.AppNotificationsRegistered)
+            {
+                IsRegistered = true;
+                return;
+            }
 
             try
             {

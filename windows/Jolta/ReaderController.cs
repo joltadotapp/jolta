@@ -173,6 +173,7 @@ public sealed class ReaderController
     public event Action<string>? JoinMeetingClicked;
     public event Action<string>? ExternalLinkClicked;
     public event Action<ReaderLinkPreview?>? HoveredLinkChanged;
+    public event Action? WebView2RuntimeMissing;
 
     public ReaderController(WebView2 webView, Core core, GraphiteTheme theme)
     {
@@ -209,10 +210,31 @@ public sealed class ReaderController
             CustomSchemeRegistrations = new List<CoreWebView2CustomSchemeRegistration> { cidScheme, remoteScheme },
         };
 
-        var env = await CoreWebView2Environment.CreateWithOptionsAsync(
-            browserExecutableFolder: null,
-            userDataFolder: _userDataFolder,
-            options: envOptions);
+        try
+        {
+            _ = CoreWebView2Environment.GetAvailableBrowserVersionString();
+        }
+        catch
+        {
+            _initTask = null;
+            WebView2RuntimeMissing?.Invoke();
+            return;
+        }
+
+        CoreWebView2Environment env;
+        try
+        {
+            env = await CoreWebView2Environment.CreateWithOptionsAsync(
+                browserExecutableFolder: null,
+                userDataFolder: _userDataFolder,
+                options: envOptions);
+        }
+        catch
+        {
+            _initTask = null;
+            WebView2RuntimeMissing?.Invoke();
+            return;
+        }
 
         var controllerOptions = env.CreateCoreWebView2ControllerOptions();
         controllerOptions.IsInPrivateModeEnabled = true;

@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using Microsoft.Windows.AppNotifications;
 using Windows.ApplicationModel.Activation;
 
 namespace Jolta;
@@ -14,12 +15,86 @@ public static class Program
     /// <summary>Started explicitly on line 1 of Main() for managed launch timing.</summary>
     public static readonly Stopwatch LaunchClock = new();
 
+    private static readonly object NotificationGate = new();
+    private static AppNotificationActivatedEventArgs? _pendingNotificationActivation;
+    private static bool _notificationConsumerAttached;
+
+    /// <summary>True when <c>AppNotificationManager.Default.Register()</c> ran at startup.</summary>
+    public static bool AppNotificationsRegistered { get; private set; }
+
+    /// <summary>
+    /// Returns any cold-start notification activation captured before the main window
+    /// attached its mail/calendar handlers.
+    /// </summary>
+    public static AppNotificationActivatedEventArgs? TakePendingNotificationActivation()
+    {
+        lock (NotificationGate)
+        {
+            _notificationConsumerAttached = true;
+            var pending = _pendingNotificationActivation;
+            _pendingNotificationActivation = null;
+            return pending;
+        }
+    }
+
+    private static void OnEarlyNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args)
+    {
+        lock (NotificationGate)
+        {
+            if (!_notificationConsumerAttached)
+            {
+                _pendingNotificationActivation = args;
+            }
+        }
+    }
+
+    private static void RegisterAppNotificationsEarly()
+    {
+        var opts = LaunchOptions.Current;
+        if (opts.LeakCheckDonePath is not null || opts.AutoExitMs > 0)
+        {
+            return;
+        }
+        try
+        {
+            if (!AppNotificationManager.IsSupported()) return;
+            var manager = AppNotificationManager.Default;
+            manager.NotificationInvoked += OnEarlyNotificationInvoked;
+            if (Platform.WindowsNotifier.IsPackaged)
+            {
+                manager.Register();
+            }
+            else
+            {
+                string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "jolta.ico");
+                if (File.Exists(iconPath))
+                {
+                    try { manager.Register("Jolta", new Uri(iconPath)); }
+                    catch { manager.Register(); }
+                }
+                else
+                {
+                    manager.Register();
+                }
+            }
+            AppNotificationsRegistered = true;
+        }
+        catch
+        {
+            AppNotificationsRegistered = false;
+        }
+    }
+
     [STAThread]
     public static void Main(string[] args)
     {
         LaunchClock.Start();
         LaunchOptions.Parse(args);
         WinRT.ComWrappersSupport.InitializeComWrappers();
+
+        // Windows App SDK requires subscribing NotificationInvoked and calling Register()
+        // before GetActivatedEventArgs() so cold-start toast activations are delivered.
+        RegisterAppNotificationsEarly();
 
         if (TryHandleAppLifecycleActivation())
         {
@@ -49,6 +124,14 @@ public static class Program
                 proto.Uri is not null)
             {
                 LaunchOptions.Current.SetMailtoUriIfValid(proto.Uri);
+            }
+            else if (activated.Kind == ExtendedActivationKind.AppNotification &&
+                activated.Data is AppNotificationActivatedEventArgs notifArgs)
+            {
+                lock (NotificationGate)
+                {
+                    _pendingNotificationActivation ??= notifArgs;
+                }
             }
 
             // Skip single-instance redirection for headless test/leak-check runs.

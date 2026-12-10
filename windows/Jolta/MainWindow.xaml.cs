@@ -211,7 +211,7 @@ public sealed partial class MainWindow : Window
             {
                 _tray?.ShowWindow();
                 SetCalendarMode(true);
-                CalendarModeControl.CalendarModel.RevealEvent(rem.EventId, null);
+                CalendarModeControl.CalendarModel.RevealEvent(rem.EventId, rem.Time);
             };
             _reminderScheduler.JoinMeetingRequested += rem =>
             {
@@ -221,6 +221,14 @@ public sealed partial class MainWindow : Window
                 }
             };
             _reminderScheduler.Start();
+
+            if (Program.TakePendingNotificationActivation() is { } pendingNotification)
+            {
+                if (!_reminderScheduler.TryHandleNotificationActivation(pendingNotification))
+                {
+                    _notifier.HandleActivation(pendingNotification);
+                }
+            }
 
             _powerWatcher = new PowerWatcher(DispatcherQueue, () =>
             {
@@ -324,6 +332,7 @@ public sealed partial class MainWindow : Window
         _reader.ReplyMessageClicked += (msgId, mode) => OpenReplyMessageCompose(mode, msgId);
         _reader.ExternalLinkClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
         _reader.JoinMeetingClicked += uri => _ = ConfirmAndOpenExternalLinkAsync(uri);
+        _reader.WebView2RuntimeMissing += () => DispatcherQueue.TryEnqueue(() => _ = PromptInstallWebView2Async());
         _reader.HoveredLinkChanged += UpdateLinkPreview;
         ReaderPaneGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnReaderPanePointerMoved), handledEventsToo: true);
     }
@@ -797,6 +806,34 @@ public sealed partial class MainWindow : Window
             XamlRoot = Content.XamlRoot,
         };
         await dialog.ShowAsync();
+    }
+
+    private bool _webView2PromptShown;
+
+    private async Task PromptInstallWebView2Async()
+    {
+        if (_webView2PromptShown || RootGrid.XamlRoot is null) return;
+        _webView2PromptShown = true;
+
+        const string downloadUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+        var dialog = new ContentDialog
+        {
+            Title = "Microsoft Edge WebView2 Runtime required",
+            Content = "Jolta needs the Microsoft Edge WebView2 Runtime to display messages on Windows 10. Install it, then restart Jolta.",
+            PrimaryButtonText = "Download WebView2",
+            CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot,
+        };
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(downloadUrl) { UseShellExecute = true });
+            }
+            catch { }
+        }
     }
 
     private void StartNewCompose()

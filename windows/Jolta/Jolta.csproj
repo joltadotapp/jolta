@@ -37,6 +37,12 @@
     <ProjectReference Include="..\JoltaFFI\JoltaFFI.csproj" />
   </ItemGroup>
 
+  <ItemGroup Condition="Exists('..\Helpers\$(JoltaArch)\jolta-mcp.exe')">
+    <Content Include="..\Helpers\$(JoltaArch)\jolta-mcp.exe" Link="jolta-mcp.exe">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
   <ItemGroup Condition="Exists('..\Helpers\$(JoltaArch)\jolta-ai.exe')">
     <Content Include="..\Helpers\$(JoltaArch)\jolta-ai.exe" Link="jolta-ai.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
