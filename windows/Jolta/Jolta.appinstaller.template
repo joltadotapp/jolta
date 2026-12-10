@@ -6,16 +6,17 @@
 
   Hosting layout on jolta.app (aligned with site/src/worker.js /updates/ and /download/ routes):
     - Feed XML:      https://jolta.app/updates/windows/Jolta-{{ARCH}}.appinstaller
-    - MSIX package:  https://jolta.app/download/Jolta-{{VERSION}}-{{ARCH}}.msix
+    - MSIX package:  https://jolta.app/updates/windows/Jolta-{{VERSION}}-{{ARCH}}.msix
 
   Substituted placeholders:
-    {{VERSION}}    4-part MSIX version, e.g. 0.7.12.0
-    {{ARCH}}       Target architecture: arm64 or x64
-    {{PUBLISHER}}  Certificate Subject DN matching the signed MSIX (e.g. CN=Jolta)
+    {{FEED_BASE_URL}}  Base URL ending in '/', e.g. https://jolta.app/updates/windows/
+    {{VERSION}}        4-part MSIX version, e.g. 0.7.12.0
+    {{ARCH}}           Target architecture: arm64 or x64
+    {{PUBLISHER}}      Certificate Subject DN matching the signed MSIX (e.g. CN=Jolta)
 -->
 <AppInstaller
   xmlns="http://schemas.microsoft.com/appx/appinstaller/2018"
-  Uri="https://jolta.app/updates/windows/Jolta-{{ARCH}}.appinstaller"
+  Uri="{{FEED_BASE_URL}}Jolta-{{ARCH}}.appinstaller"
   Version="{{VERSION}}">
 
   <MainPackage
@@ -23,7 +24,7 @@
     Publisher="{{PUBLISHER}}"
     Version="{{VERSION}}"
     ProcessorArchitecture="{{ARCH}}"
-    Uri="https://jolta.app/download/Jolta-{{VERSION}}-{{ARCH}}.msix" />
+    Uri="{{FEED_BASE_URL}}Jolta-{{VERSION}}-{{ARCH}}.msix" />
 
   <UpdateSettings>
     <OnLaunch

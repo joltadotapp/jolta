@@ -98,11 +98,38 @@ scripts/release.ps1 -Arch both -Version 0.7.12 `
     -PfxPasswordEnv JOLTA_PFX_PASSWORD
 ```
 
+### Publishing a public release (`jolta.app` + GitHub)
+
+`scripts/release.ps1 -Public` builds and signs both `arm64` and `x64` by default, uploads the release artifacts to the Cloudflare R2 bucket `jolta-releases` (served by `site/src/worker.js`), verifies the live `jolta.app` URLs, and creates or updates the `v<version>` GitHub release:
+
+```powershell
+# Log in to Cloudflare and GitHub once:
+cd site
+npm ci
+npx wrangler login
+cd ..
+gh auth login
+
+# Build, sign, and publish both arm64 + x64 to jolta.app and GitHub:
+scripts/release.ps1 -Version 0.7.13 -Public -CertThumbprint <SHA1_THUMBPRINT>
+```
+
+A `-Public` run requires a clean working tree on a commit already pushed to `origin/main`, an explicit `-Version`, OAuth client IDs, and an Authenticode signing certificate (`-CertThumbprint` or `-PfxPath`). If `scripts/release.sh <version> --public` already created the `v<version>` tag and GitHub release on the same commit, `release.ps1 -Public` attaches the Windows `.msix`, `-portable.zip`, `.appinstaller`, and `SHA256SUMS-windows.txt` files to that release.
+
 ### MSIX AppInstaller Auto-Updates
 
 The rendered `Jolta-<arch>.appinstaller` feed aligns with `site/src/worker.js`'s `/updates/` and `/download/` R2 bucket prefixes:
 
-- `https://jolta.app/updates/windows/Jolta-arm64.appinstaller` (and `Jolta-x64.appinstaller`)
-- `https://jolta.app/download/Jolta-<version>-arm64.msix` (and `-x64.msix`)
+- Auto-update feeds (`max-age=300`):
+  - `https://jolta.app/updates/windows/Jolta-x64.appinstaller`
+  - `https://jolta.app/updates/windows/Jolta-arm64.appinstaller`
+- Versioned immutable packages (`max-age=31536000, immutable`):
+  - `https://jolta.app/updates/windows/Jolta-<version>-x64.msix` (and `-arm64.msix`)
+  - `https://jolta.app/updates/windows/Jolta-<version>-x64-portable.zip` (and `-arm64-portable.zip`)
+  - `https://jolta.app/updates/windows/Jolta-<version>-SHA256SUMS.txt`
+- Latest downloads (`max-age=300`):
+  - `https://jolta.app/download/Jolta-x64.appinstaller` and `Jolta-arm64.appinstaller`
+  - `https://jolta.app/download/Jolta-x64.msix` and `Jolta-arm64.msix`
+  - `https://jolta.app/download/Jolta-x64-portable.zip` and `Jolta-arm64-portable.zip`
 
-Installed copies check for updates on launch (at most every 12 hours, non-blocking) and via Windows' automatic background task.
+Installed copies check for updates on launch (at most every 12 hours, non-blocking) and via Windows' automatic background task. Pass `-FeedBaseUrl https://<host>/windows/` for a private test feed.

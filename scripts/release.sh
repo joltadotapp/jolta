@@ -65,9 +65,15 @@ if [ $PUBLIC = 1 ]; then
     "$WRANGLER" whoami --config "$(dirname "$0")/../site/wrangler.jsonc" 2>&1 | grep "You are logged in" > /dev/null \
         || { echo "Log in to Cloudflare first: cd site && npx wrangler login"; exit 1; }
     [ -z "$(git -C "$(dirname "$0")" status --porcelain)" ] || { echo "Commit first: a public release is built from a clean tree."; exit 1; }
-    git -C "$(dirname "$0")" fetch -q origin main
+    git -C "$(dirname "$0")" fetch -q origin main --tags
     git -C "$(dirname "$0")" merge-base --is-ancestor HEAD origin/main || { echo "Push first: HEAD isn't on GitHub's main."; exit 1; }
-    ! git -C "$(dirname "$0")" rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null || { echo "The tag v$VERSION exists already."; exit 1; }
+    TAG_EXISTS=0
+    if git -C "$(dirname "$0")" rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
+        TAG_COMMIT=$(git -C "$(dirname "$0")" rev-parse "refs/tags/v$VERSION^{commit}")
+        HEAD_COMMIT=$(git -C "$(dirname "$0")" rev-parse HEAD)
+        [ "$TAG_COMMIT" = "$HEAD_COMMIT" ] || { echo "The tag v$VERSION exists already on another commit."; exit 1; }
+        TAG_EXISTS=1
+    fi
     FEED_URL=$PUBLIC_URL
     TEST_BUILD=
 else
@@ -195,21 +201,32 @@ if [ $PUBLIC = 1 ]; then
     curl -fsSI https://jolta.app/download/Jolta.zip > /dev/null \
         || { echo "jolta.app doesn't serve the download."; exit 1; }
 
-    PREVIOUS=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
-    NOTES=$(mktemp)
-    {
-        echo "Download: https://jolta.app/download/Jolta.zip (notarized, macOS 15.4 or later, Apple silicon). Installed copies update themselves."
-        echo
-        if [ -n "$PREVIOUS" ]; then
-            echo "Changes since ${PREVIOUS#v}:"
+    if gh release view "v$VERSION" > /dev/null 2>&1; then
+        gh release upload "v$VERSION" "$ZIP" --clobber
+    else
+        PREVIOUS=$(git describe --tags --abbrev=0 --match 'v*' --exclude "v$VERSION" HEAD 2>/dev/null || true)
+        NOTES=$(mktemp)
+        {
+            echo "Downloads:"
+            echo "- Mac (Apple silicon, macOS 15.4 or later): https://jolta.app/download/Jolta.zip"
+            echo "- Windows x64 (Windows 10 or 11): https://jolta.app/download/Jolta-x64.appinstaller (portable: https://jolta.app/download/Jolta-x64-portable.zip)"
+            echo "- Windows ARM64 (Windows 10 or 11): https://jolta.app/download/Jolta-arm64.appinstaller (portable: https://jolta.app/download/Jolta-arm64-portable.zip)"
             echo
-            git log --no-merges --reverse --format='- %s' "$PREVIOUS..HEAD"
+            echo "Installed copies update themselves."
+            if [ -n "$PREVIOUS" ]; then
+                echo
+                echo "Changes since ${PREVIOUS#v}:"
+                echo
+                git log --no-merges --reverse --format='- %s' "$PREVIOUS..HEAD"
+            fi
+        } > "$NOTES"
+        if [ "$TAG_EXISTS" = 0 ]; then
+            git tag "v$VERSION" HEAD
+            git push -q origin "v$VERSION"
         fi
-    } > "$NOTES"
-    git tag "v$VERSION" HEAD
-    git push -q origin "v$VERSION"
-    gh release create "v$VERSION" "$ZIP" --title "Jolta $VERSION" --notes-file "$NOTES" --verify-tag
-    rm -f "$NOTES"
+        gh release create "v$VERSION" "$ZIP" --title "Jolta $VERSION" --notes-file "$NOTES" --verify-tag
+        rm -f "$NOTES"
+    fi
     echo "Jolta $VERSION (build $BUILD) is public: ${PUBLIC_URL}appcast.xml, https://jolta.app/download/Jolta.zip and GitHub"
 else
     echo "Jolta $VERSION (build $BUILD) published to the test feed: ${TEST_URL}appcast.xml"

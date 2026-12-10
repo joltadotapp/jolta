@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Jolta's features, shown in the real Mac app: triage, reading, search with operators, the command palette, snooze and writing, all from the keyboard.">
+  <meta name="description" content="Jolta's features, shown in the real app: triage, reading, search with operators, the command palette, snooze and writing, all from the keyboard.">
   <meta name="theme-color" content="#5FA8E8">
   <title>Features: Jolta</title>
   <link rel="preload" href="/fonts/gloock.woff2" as="font" type="font/woff2" crossorigin>
@@ -38,7 +38,10 @@
     <h1>Everything, from the keyboard.</h1>
     <div class="side">
       <p>These are recordings of the real Jolta app on invented mail. Pick a key, or press it on your own keyboard, to see what it does.</p>
-      <a class="btn" href="/download/Jolta.zip"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg>Download for Mac</a>
+      <div class="actions">
+        <a class="btn" data-dl="primary" href="/download/Jolta.zip"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg><span data-dl-label>Download for Mac</span></a>
+      </div>
+      <small class="dl-alt" data-dl-alt data-dl-short="1">Also for Windows: <a href="/download/Jolta-x64.appinstaller">x64</a> · <a href="/download/Jolta-arm64.appinstaller">ARM64</a> · <a href="#download">portable zips</a>.</small>
     </div>
   </div>
   <div class="plane p-back" data-plane="back" data-speed=".32" aria-hidden="true"><svg viewBox="0 0 1440 400" preserveAspectRatio="none"><defs><linearGradient id="g-back" x1="0" y1="0" x2="0" y2="1"><stop class="s-back" offset="0"/><stop class="s-back-mist" offset=".7"/></linearGradient></defs><path class="hill" fill="url(#g-back)" d="M0 110C40 85 80 60 125 62S300 125 420 118 560 68 640 70 800 150 900 148 1030 80 1100 82 1200 118 1260 108 1360 48 1400 50 1430 58 1440 62V400H0z"/></svg></div>
@@ -83,7 +86,7 @@
         <li><h3>Follow-up reminders and snippets</h3><p>Get a nudge when nobody has answered, and insert text you type often from ⌘K.</p></li>
         <li><h3>Notifications that matter</h3><p>By default, Jolta notifies you only about VIPs, replies in your conversations, invitations and mail sent straight to you.</p></li>
         <li><h3>Calendar</h3><p>Google Calendar, Microsoft 365, CalDAV and webcal feeds in the same app, off per account until you turn it on.</p></li>
-        <li><h3>AI on your terms</h3><p>Conversation summaries and Write with AI (⌘J), with a model that runs on your Mac or your own OpenAI or Anthropic key. Off until you choose.</p></li>
+        <li><h3>AI on your terms</h3><p>Conversation summaries and Write with AI (⌘J on Mac, Ctrl+J on Windows), with a model that runs on your computer or your own OpenAI or Anthropic key. Off until you choose.</p></li>
         <li><h3>Your AI agents</h3><p>Claude Code and other agents can search, archive and draft through Jolta's MCP server. Sending always waits for your approval.</p></li>
         <li><h3>Every account</h3><p>Gmail and Google Workspace, Microsoft 365 work and school, iCloud, Fastmail and any IMAP server.</p></li>
       </ul>
@@ -102,8 +105,12 @@
     </svg>
     <div class="wrap">
       <h2 id="close-h">Get to inbox zero <span id="when">today</span>.</h2>
-      <a class="btn" href="/download/Jolta.zip"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg>Download for Mac</a>
-      <p>Free and MIT licensed, with <a href="https://github.com/joltadotapp/jolta">the source code on GitHub</a>. macOS 15.4 or later on Apple silicon. Until Google finishes reviewing Jolta, up to 100 Gmail and Workspace users can sign in; Microsoft 365, iCloud and IMAP have no limit.</p>
+      <div class="download-row">
+        <a class="btn" data-dl-close="mac" href="/download/Jolta.zip"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg>Download for Mac</a>
+        <a class="btn btn-outline" data-dl-close="win" href="/download/Jolta-x64.appinstaller"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg><span data-dl-win-label>Download for Windows</span></a>
+      </div>
+      <p class="download-links">Windows installers: <a href="/download/Jolta-x64.appinstaller">x64</a> · <a href="/download/Jolta-arm64.appinstaller">ARM64</a> · Portable zips: <a href="/download/Jolta-x64-portable.zip">x64</a> · <a href="/download/Jolta-arm64-portable.zip">ARM64</a></p>
+      <p>Free and MIT licensed, with <a href="https://github.com/joltadotapp/jolta">the source code on GitHub</a>. macOS 15.4 or later on Apple silicon, and Windows 10 or 11 on x64 and ARM64. Installed copies update themselves. Until Google finishes reviewing Jolta, up to 100 Gmail and Workspace users can sign in; Microsoft 365, iCloud and IMAP have no limit.</p>
     </div>
     <div class="plane p-far" data-plane="close-far" aria-hidden="true"><svg viewBox="0 0 1440 400" preserveAspectRatio="none"><path class="hill" d="M0 230C200 150 380 120 560 160S880 240 1060 190 1300 120 1440 150V400H0z"/></svg></div>
     <div class="plane p-near" aria-hidden="true"><svg viewBox="0 0 1440 160" preserveAspectRatio="none"><path class="hill" d="M0 90C240 50 480 60 720 90S1160 120 1440 70V160H0z"/></svg></div>

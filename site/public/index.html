@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Jolta is a fast, keyboard-first mail app for Mac. It connects straight to Gmail, Microsoft 365, iCloud and IMAP, with no Jolta server in between.">
+  <meta name="description" content="Jolta is a fast, keyboard-first mail app for Mac and Windows. It connects straight to Gmail, Microsoft 365, iCloud and IMAP, with no Jolta server in between.">
   <meta name="theme-color" content="#5FA8E8">
   <title>Jolta: fast mail, with nobody in between</title>
   <link rel="preload" href="/fonts/gloock.woff2" as="font" type="font/woff2" crossorigin>
@@ -36,12 +36,12 @@
   <div class="wrap title">
     <h1>Fast mail, with nobody in between.</h1>
     <div class="side">
-      <p>Jolta is a keyboard-first mail app for Mac. It talks straight to Gmail, Microsoft 365, iCloud and IMAP, so no Jolta server ever stores, relays or reads your mail.</p>
+      <p>Jolta is a keyboard-first mail app for Mac and Windows. It talks straight to Gmail, Microsoft 365, iCloud and IMAP, so no Jolta server ever stores, relays or reads your mail.</p>
       <div class="actions">
-        <a class="btn" href="/download/Jolta.zip"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg>Download for Mac</a>
+        <a class="btn" data-dl="primary" href="/download/Jolta.zip"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg><span data-dl-label>Download for Mac</span></a>
         <a class="more" href="/features">See every feature<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9.5m0 0L9 4.5M12.5 8 9 11.5"/></svg></a>
       </div>
-      <small>Free · macOS 15.4 or later · Apple silicon. Windows and Linux are planned.</small>
+      <small class="dl-alt" data-dl-alt>Also for Windows: <a href="/download/Jolta-x64.appinstaller">x64</a> · <a href="/download/Jolta-arm64.appinstaller">ARM64</a> · <a href="#download">portable zips</a>. Free · macOS 15.4+ and Windows 10/11. Linux is planned.</small>
     </div>
   </div>
   <svg class="bigbolt" viewBox="0 0 40 64" aria-hidden="true"><defs><linearGradient id="bb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFE066"/><stop offset=".55" stop-color="#FFC020"/><stop offset="1" stop-color="#FF8A00"/></linearGradient></defs><path d="M25 1 5 37h14l-6 26 23-38H22l8-24z" fill="url(#bb)" stroke="#C86A00" stroke-width="1" stroke-linejoin="round"/></svg>
@@ -75,10 +75,10 @@
   <section class="direct" id="direct" aria-labelledby="direct-h">
     <div class="wrap">
       <div class="head">
-        <h2 id="direct-h">The only stop is your Mac.</h2>
-        <p class="lead">Jolta syncs each account straight from Google, Microsoft, iCloud or your IMAP server. Your mail and its search index stay on your Mac, and sign-ins stay in the macOS Keychain. AI is off until you pick a model that runs on your Mac, or your own OpenAI or Anthropic key.</p>
+        <h2 id="direct-h">The only stop is your computer.</h2>
+        <p class="lead">Jolta syncs each account straight from Google, Microsoft, iCloud or your IMAP server. Your mail and its search index stay on your computer, and sign-ins stay in the macOS Keychain or Windows Credential Manager. AI is off until you pick a local model that runs on your computer, or your own OpenAI or Anthropic key.</p>
       </div>
-      <figure class="route" role="img" aria-label="Gmail, Microsoft 365, iCloud and IMAP servers each connect straight to your Mac. No Jolta server sits between them.">
+      <figure class="route" role="img" aria-label="Gmail, Microsoft 365, iCloud and IMAP servers each connect straight to your computer. No Jolta server sits between them.">
         <ul class="route-from">
           <li><b>Gmail</b><span> and Google Workspace</span></li>
           <li><b>Microsoft 365</b></li>
@@ -94,7 +94,7 @@
         </div>
         <div class="route-mac">
           <svg viewBox="0 0 120 80"><rect class="screen" x="15" y="3" width="90" height="60" rx="6"/><path class="base" d="M3 72h114"/><path class="bolt" d="M62.5 17.5 52.5 35.5h7l-3 13 11.5-19h-7l4-12z"/></svg>
-          <figcaption><b>Your Mac</b><span>Mail, search index and sign-ins stay here.</span></figcaption>
+          <figcaption><b>Your computer</b><span>Mail, search index and sign-ins stay here.</span></figcaption>
         </div>
       </figure>
       <ul class="facts">
@@ -118,8 +118,12 @@
     </svg>
     <div class="wrap">
       <h2 id="close-h">Get to inbox zero <span id="when">today</span>.</h2>
-      <a class="btn" href="/download/Jolta.zip"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg>Download for Mac</a>
-      <p>Free and MIT licensed, with <a href="https://github.com/joltadotapp/jolta">the source code on GitHub</a>. macOS 15.4 or later on Apple silicon. Until Google finishes reviewing Jolta, up to 100 Gmail and Workspace users can sign in; Microsoft 365, iCloud and IMAP have no limit.</p>
+      <div class="download-row">
+        <a class="btn" data-dl-close="mac" href="/download/Jolta.zip"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg>Download for Mac</a>
+        <a class="btn btn-outline" data-dl-close="win" href="/download/Jolta-x64.appinstaller"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="arrow" d="M8 2v8m0 0-3.5-3.5M8 10l3.5-3.5"/><path d="M3 13.5h10"/></svg><span data-dl-win-label>Download for Windows</span></a>
+      </div>
+      <p class="download-links">Windows installers: <a href="/download/Jolta-x64.appinstaller">x64</a> · <a href="/download/Jolta-arm64.appinstaller">ARM64</a> · Portable zips: <a href="/download/Jolta-x64-portable.zip">x64</a> · <a href="/download/Jolta-arm64-portable.zip">ARM64</a></p>
+      <p>Free and MIT licensed, with <a href="https://github.com/joltadotapp/jolta">the source code on GitHub</a>. macOS 15.4 or later on Apple silicon, and Windows 10 or 11 on x64 and ARM64. Installed copies update themselves. Until Google finishes reviewing Jolta, up to 100 Gmail and Workspace users can sign in; Microsoft 365, iCloud and IMAP have no limit.</p>
     </div>
     <div class="plane p-far" data-plane="close-far" aria-hidden="true"><svg viewBox="0 0 1440 400" preserveAspectRatio="none"><path class="hill" d="M0 230C200 150 380 120 560 160S880 240 1060 190 1300 120 1440 150V400H0z"/></svg></div>
     <div class="plane p-near" aria-hidden="true"><svg viewBox="0 0 1440 160" preserveAspectRatio="none"><path class="hill" d="M0 90C240 50 480 60 720 90S1160 120 1440 70V160H0z"/></svg></div>

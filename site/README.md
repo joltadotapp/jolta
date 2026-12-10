@@ -1,11 +1,20 @@
 # jolta.app
 
 The website. A Cloudflare Worker (`src/worker.js`) serves the pages in `public/` and, from the R2
-bucket `jolta-releases`, the release files that `scripts/release.sh --public` uploads:
+bucket `jolta-releases`, the release files that `scripts/release.sh --public` (macOS) and
+`scripts/release.ps1 -Public` (Windows) upload:
 
-- `/updates/mac/appcast.xml` and the zips next to it: the update feed every public build checks.
-  These paths must keep working for as long as copies of Jolta 0.4.0 or later are installed.
-- `/download/Jolta.zip`: the latest public build.
+- `/updates/mac/appcast.xml` and the zips next to it: the Sparkle update feed every public macOS
+  build checks. These paths must keep working for as long as copies of Jolta 0.4.0 or later are
+  installed.
+- `/updates/windows/Jolta-x64.appinstaller`, `/updates/windows/Jolta-arm64.appinstaller`, and the
+  versioned `.msix` and `-portable.zip` files next to them: the Windows App Installer update feeds
+  installed Windows MSIX copies check.
+- `/download/Jolta.zip`: the latest public macOS build.
+- `/download/Jolta-x64.appinstaller`, `/download/Jolta-arm64.appinstaller`,
+  `/download/Jolta-x64.msix`, `/download/Jolta-arm64.msix`,
+  `/download/Jolta-x64-portable.zip`, `/download/Jolta-arm64-portable.zip`: the latest public
+  Windows builds.
 
 `www.jolta.app` redirects to `jolta.app`. The privacy policy and terms (`/privacy`,
 `/terms-and-conditions`) are the addresses in the Google and Microsoft app registrations, and

@@ -62,6 +62,8 @@
   }
   function isDark() { return window.joltaTheme ? window.joltaTheme.isDark() : matchMedia("(prefers-color-scheme: dark)").matches; }
   var still = matchMedia("(prefers-reduced-motion: reduce)");
+  var isWindows = /\bWindows\b/i.test(navigator.userAgent || "") ||
+    (navigator.userAgentData && navigator.userAgentData.platform === "Windows");
   var EASE = "cubic-bezier(.16,1,.3,1)";
   function typing() { var a = document.activeElement; return !!a && a !== document.body && a.matches("input, textarea, select, [contenteditable]"); }
 
@@ -133,7 +135,7 @@
       // The key hints are buttons too, so the demo also works by touch.
       '<div class="jw-foot"><span><button type="button" tabindex="-1" data-do="down" aria-label="Next message"><kbd>J</kbd></button><button type="button" tabindex="-1" data-do="up" aria-label="Previous message"><kbd>K</kbd></button> move</span>' +
       '<button type="button" tabindex="-1" data-do="archive"><kbd>E</kbd> archive</button><button type="button" tabindex="-1" class="jw-opt" data-do="snooze"><kbd>H</kbd> snooze</button><button type="button" tabindex="-1" class="jw-opt" data-do="undo"><kbd>Z</kbd> undo</button>' +
-      '<span class="jw-cmd" aria-hidden="true"><kbd>⌘K</kbd> commands</span></div>' +
+      '<span class="jw-cmd" aria-hidden="true"><kbd>' + (isWindows ? "Ctrl+K" : "⌘K") + '</kbd> commands</span></div>' +
       '<div class="jw-toast" role="status" aria-live="polite"></div>';
     var list = root.querySelector(".jw-list"), zero = root.querySelector(".jw-zero");
     var input = root.querySelector("input"), toast = root.querySelector(".jw-toast");
@@ -436,6 +438,53 @@
   }
 
   var win = null;
+
+  // Adapt download buttons to Windows visitors while keeping Mac and both
+  // Windows architectures one click away.
+  function applyDownloadPlatform(winArch) {
+    if (!isWindows) return;
+    var isArm = winArch === "arm";
+    var primaryHref = isArm ? "/download/Jolta-arm64.appinstaller" : "/download/Jolta-x64.appinstaller";
+    var primaryText = isArm ? "Download for Windows (ARM64)" : "Download for Windows";
+    var otherHref = isArm ? "/download/Jolta-x64.appinstaller" : "/download/Jolta-arm64.appinstaller";
+    var otherLabel = isArm ? "x64" : "ARM64";
+    var zipHref = isArm ? "/download/Jolta-arm64-portable.zip" : "/download/Jolta-x64-portable.zip";
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-dl="primary"]'), function (btn) {
+      btn.setAttribute("href", primaryHref);
+      var lbl = btn.querySelector("[data-dl-label]");
+      if (lbl) lbl.textContent = primaryText;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-dl-alt]"), function (el) {
+      var short = el.dataset.dlShort === "1";
+      el.innerHTML =
+        'Also: <a href="' + otherHref + '">Windows ' + otherLabel + '</a> · ' +
+        '<a href="' + zipHref + '">portable zip</a> · ' +
+        '<a href="/download/Jolta.zip">Mac (Apple silicon)</a>.' +
+        (short ? "" : " Free · Windows 10/11 and macOS 15.4+. Linux is planned.");
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".download-row"), function (row) {
+      var macBtn = row.querySelector('[data-dl-close="mac"]');
+      var winBtn = row.querySelector('[data-dl-close="win"]');
+      if (!macBtn || !winBtn) return;
+      winBtn.setAttribute("href", primaryHref);
+      var winLbl = winBtn.querySelector("[data-dl-win-label]");
+      if (winLbl) winLbl.textContent = primaryText;
+      winBtn.classList.remove("btn-outline");
+      macBtn.classList.add("btn-outline");
+      row.insertBefore(winBtn, macBtn);
+    });
+  }
+  applyDownloadPlatform("x86");
+  if (isWindows && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+    navigator.userAgentData.getHighEntropyValues(["architecture"]).then(function (info) {
+      if (info && info.architecture === "arm") {
+        applyDownloadPlatform("arm");
+        placeOrbs(false);
+      }
+    }).catch(function () {});
+  }
+
   function paint() {
     var dark = isDark(), s = currentSky();
     function set(k, v) { root.style.setProperty(k, v); }
@@ -582,6 +631,11 @@
   if (keyList) (function () {
     var items = Array.prototype.slice.call(keyList.querySelectorAll(".key"));
     var caps = Array.prototype.slice.call(keyList.querySelectorAll("kbd[data-k]"));
+    if (isWindows) {
+      caps.forEach(function (c) {
+        if (c.dataset.k === "meta") { c.dataset.k = "control"; c.textContent = "Ctrl"; }
+      });
+    }
     var JUMP = { e: 1, h: 2, "/": 3, tab: 5 }, at = 0, seen = false;
     function mark(i) {
       at = Math.max(0, Math.min(items.length - 1, i));
@@ -594,8 +648,9 @@
     document.addEventListener("keydown", function (e) {
       var k = e.key.toLowerCase();
       press(k, true);
-      if (!seen || (win && win.onScreen()) || e.ctrlKey || e.altKey || typing()) return;
-      if (e.metaKey) { if (k === "k") mark(4); }
+      if (!seen || (win && win.onScreen()) || e.altKey || typing()) return;
+      if ((e.metaKey && !isWindows) || (e.ctrlKey && isWindows)) { if (k === "k") mark(4); }
+      else if (e.ctrlKey || e.metaKey) return;
       else if (k === "j") mark(at + 1);
       else if (k === "k") mark(at - 1);
       else if (JUMP[k] !== undefined) mark(JUMP[k]);

@@ -1,16 +1,23 @@
-# Builds and packages Jolta for Windows (MSIX, portable ZIP, AppInstaller feed, SHA-256 checksums).
+# Builds and packages Jolta for Windows (MSIX, portable ZIP, AppInstaller feed, SHA-256 checksums),
+# and optionally publishes a signed release to jolta.app (Cloudflare R2) and GitHub Releases.
 #
 #   scripts/release.ps1                                          # arm64 unsigned build
 #   scripts/release.ps1 -Arch arm64 -SkipCore                    # reuse existing Rust core/helpers
-#   scripts/release.ps1 -Arch both -Version 0.7.12               # arm64 + x64
+#   scripts/release.ps1 -Arch both -Version 0.7.13               # arm64 + x64 local package
 #   scripts/release.ps1 -CertThumbprint <SHA1>                   # sign with cert in Windows store
 #   scripts/release.ps1 -PfxPath C:\certs\jolta.pfx -PfxPasswordEnv JOLTA_PFX_PASSWORD
+#   scripts/release.ps1 -Version 0.7.13 -Public -CertThumbprint <SHA1>
+#                                                                # sign arm64 + x64, upload to jolta.app & GitHub
 [CmdletBinding()]
 param(
     [ValidateSet("arm64", "x64", "both")]
     [string]$Arch = "arm64",
 
     [string]$Version = "",
+
+    [switch]$Public,
+
+    [string]$FeedBaseUrl = "https://jolta.app/updates/windows/",
 
     [switch]$SkipCore,
 
@@ -46,6 +53,22 @@ $AppInstallerTemplate = Join-Path $Root "windows\Jolta\Jolta.appinstaller.templa
 $HelpersDir = Join-Path $Root "windows\Helpers"
 $NativeDir = Join-Path $Root "windows\JoltaFFI\native"
 
+$PublicFeedUrl = "https://jolta.app/updates/windows/"
+$FeedBaseUrl = $FeedBaseUrl.Trim()
+if (-not $FeedBaseUrl) {
+    $FeedBaseUrl = $PublicFeedUrl
+}
+if (-not $FeedBaseUrl.EndsWith("/")) {
+    $FeedBaseUrl += "/"
+}
+if ($FeedBaseUrl -notmatch '^https?://') {
+    throw "Invalid -FeedBaseUrl '$FeedBaseUrl'. Expected an https:// (or http:// for local testing) URL."
+}
+
+if ($Public -and -not $PSBoundParameters.ContainsKey("Arch")) {
+    $Arch = "both"
+}
+
 if (-not $OutputDir) {
     $OutputDir = Join-Path $Root "dist\windows"
 }
@@ -57,6 +80,20 @@ if ($CertThumbprint -and $PfxPath) {
 $ShouldSign = [bool]($CertThumbprint -or $PfxPath)
 if ($ShouldSign -and $AllowMissingOAuth) {
     throw "-AllowMissingOAuth cannot be used with signed releases."
+}
+if ($Public) {
+    if (-not $Version.Trim()) {
+        throw "-Public requires an explicit -Version (for example, -Version 0.7.13)."
+    }
+    if (-not $ShouldSign) {
+        throw "-Public requires a signed release (-CertThumbprint or -PfxPath). Windows App Installer refuses unsigned MSIX packages."
+    }
+    if ($AllowMissingOAuth) {
+        throw "-AllowMissingOAuth cannot be used with -Public releases."
+    }
+    if ($FeedBaseUrl -ne $PublicFeedUrl) {
+        throw "-Public releases must use the public feed URL ($PublicFeedUrl)."
+    }
 }
 
 function Read-EnvValueFromFile {
@@ -312,6 +349,60 @@ function Write-Utf8NoBom {
     [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
 }
 
+function Resolve-WranglerPath {
+    param([string]$RepoRoot)
+    $siteDir = Join-Path $RepoRoot "site"
+    $candidates = @(
+        (Join-Path $siteDir "node_modules\.bin\wrangler.cmd"),
+        (Join-Path $siteDir "node_modules\.bin\wrangler")
+    )
+    $found = Find-FirstExisting $candidates
+    if (-not $found) {
+        Write-Host "Installing Cloudflare wrangler in site/..."
+        & npm --prefix $siteDir ci --no-fund --no-audit
+        if ($LASTEXITCODE -ne 0) {
+            throw "npm --prefix site ci failed (exit code $LASTEXITCODE)."
+        }
+        $found = Find-FirstExisting $candidates
+    }
+    if (-not $found) {
+        throw "wrangler not found under $siteDir\node_modules\.bin."
+    }
+    return $found
+}
+
+function Test-RemoteUrlExists {
+    param([string]$Url)
+    try {
+        $resp = Invoke-WebRequest -Uri $Url -Method Head -MaximumRedirection 5 -UseBasicParsing -ErrorAction Stop
+        return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 300)
+    } catch {
+        $status = $null
+        if ($_.Exception -and $_.Exception.Response) {
+            try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+        }
+        if ($status -eq 404) {
+            return $false
+        }
+        throw "Could not check '$Url': $($_.Exception.Message)"
+    }
+}
+
+function Invoke-R2Put {
+    param(
+        [string]$WranglerPath,
+        [string]$WranglerConfig,
+        [string]$Key,
+        [string]$FilePath,
+        [string]$ContentType
+    )
+    Write-Host "Uploading jolta-releases/$Key..."
+    & $WranglerPath r2 object put "jolta-releases/$Key" --file $FilePath --content-type $ContentType --remote --config $WranglerConfig | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "wrangler r2 object put failed for $Key (exit code $LASTEXITCODE)."
+    }
+}
+
 $OAuth = Resolve-OAuthClients -ExplicitFile $ClientsFile
 if (-not $OAuth.Complete) {
     if (-not $AllowMissingOAuth) {
@@ -325,6 +416,7 @@ if (-not $OAuth.Complete) {
 }
 
 $MsixVersion = Resolve-MsixVersion -RequestedVersion $Version -RepoRoot $Root
+$TagVersion = if ($Version.Trim()) { $Version.Trim() -replace '^v', '' } else { $MsixVersion }
 $MakeAppx = Find-WindowsSdkTool "makeappx.exe"
 if (-not $MakeAppx) {
     throw "makeappx.exe not found. Install the Windows 10/11 SDK."
@@ -347,8 +439,58 @@ if ($ShouldSign) {
 
 $ResolvedPublisher = Resolve-Publisher -ExplicitPublisher $Publisher -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword
 $XmlPublisher = [System.Security.SecurityElement]::Escape($ResolvedPublisher)
+$XmlFeedBaseUrl = [System.Security.SecurityElement]::Escape($FeedBaseUrl)
 
 $ArchList = if ($Arch -eq "both") { @("arm64", "x64") } else { @($Arch) }
+$Wrangler = $null
+$WranglerConfig = Join-Path $Root "site\wrangler.jsonc"
+$TagExists = $false
+
+if ($Public) {
+    if ($TagVersion -match '\s') {
+        throw "Invalid -Version '$Version': version cannot contain whitespace."
+    }
+    $Wrangler = Resolve-WranglerPath -RepoRoot $Root
+    $whoamiOut = (& $Wrangler whoami --config $WranglerConfig 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0 -or $whoamiOut -notmatch "You are logged in") {
+        throw "Log in to Cloudflare first: cd site && npx wrangler login"
+    }
+    $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
+    if (-not $ghCmd) {
+        throw "GitHub CLI (gh) not found. Install gh and run 'gh auth login'."
+    }
+    & gh auth status *> $null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Log in to GitHub first: gh auth login"
+    }
+    $dirty = (& git -C $Root status --porcelain)
+    if ($dirty) {
+        throw "Commit first: a public release is built from a clean tree."
+    }
+    & git -C $Root fetch -q origin main --tags
+    if ($LASTEXITCODE -ne 0) {
+        throw "git fetch origin main --tags failed."
+    }
+    & git -C $Root merge-base --is-ancestor HEAD origin/main
+    if ($LASTEXITCODE -ne 0) {
+        throw "Push first: HEAD isn't on GitHub's main."
+    }
+    & git -C $Root rev-parse -q --verify "refs/tags/v$TagVersion" *> $null
+    if ($LASTEXITCODE -eq 0) {
+        $tagCommit = (& git -C $Root rev-parse "refs/tags/v$TagVersion^{commit}").Trim()
+        $headCommit = (& git -C $Root rev-parse HEAD).Trim()
+        if ($tagCommit -ne $headCommit) {
+            throw "The tag v$TagVersion already exists on a different commit ($tagCommit vs HEAD $headCommit); pick a new version or check out v$TagVersion."
+        }
+        $TagExists = $true
+    }
+    foreach ($a in $ArchList) {
+        $publishedMsixUrl = "${PublicFeedUrl}Jolta-$MsixVersion-$a.msix"
+        if (Test-RemoteUrlExists -Url $publishedMsixUrl) {
+            throw "Jolta $MsixVersion ($a) is already published at $publishedMsixUrl; pick a new version."
+        }
+    }
+}
 $ArchConfig = @{
     "arm64" = @{
         RustTarget     = "aarch64-pc-windows-msvc"
@@ -366,14 +508,17 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $OutputDir = (Resolve-Path $OutputDir).Path
 
 Write-Host "Jolta Windows release"
-Write-Host "  Version:   $MsixVersion"
+Write-Host "  Version:   $MsixVersion (tag v$TagVersion)"
 Write-Host "  Arch:      $($ArchList -join ', ')"
+Write-Host "  Feed URL:  $FeedBaseUrl"
 Write-Host "  Publisher: $ResolvedPublisher"
 Write-Host "  Signing:   $(if ($ShouldSign) { 'enabled' } else { 'unsigned (sideload/dev)' })"
+Write-Host "  Publish:   $(if ($Public) { 'public (jolta.app R2 + GitHub)' } else { 'local only' })"
 Write-Host "  MakeAppx:  $MakeAppx"
 Write-Host "  Output:    $OutputDir"
 
 $ProducedFiles = New-Object System.Collections.Generic.List[string]
+$ArchArtifacts = @{}
 
 Push-Location $Root
 try {
@@ -588,12 +733,19 @@ try {
 
             # Render AppInstaller auto-update feed XML.
             $appInstallerContent = (Get-Content -Path $AppInstallerTemplate -Raw) `
+                -replace '\{\{FEED_BASE_URL\}\}', $XmlFeedBaseUrl `
                 -replace '\{\{VERSION\}\}', $MsixVersion `
                 -replace '\{\{ARCH\}\}', $a `
                 -replace '\{\{PUBLISHER\}\}', $XmlPublisher
             $appInstallerPath = Join-Path $OutputDir "Jolta-$a.appinstaller"
             Write-Utf8NoBom -Path $appInstallerPath -Content $appInstallerContent
             $ProducedFiles.Add($appInstallerPath)
+
+            $ArchArtifacts[$a] = @{
+                Msix         = $msixPath
+                Zip          = $zipPath
+                AppInstaller = $appInstallerPath
+            }
         }
         finally {
             if (Test-Path $stageDir) {
@@ -617,6 +769,136 @@ try {
         $item = Get-Item $f
         $sizeMb = [Math]::Round($item.Length / 1MB, 2)
         Write-Host ("  {0,-44} {1,8} MB" -f $item.Name, $sizeMb)
+    }
+
+    if ($Public) {
+        Write-Host ""
+        Write-Host "=== Publishing to jolta.app (Cloudflare R2) ==="
+
+        # Upload versioned immutable packages first so the live .appinstaller feeds never point at 404s.
+        foreach ($a in $ArchList) {
+            $art = $ArchArtifacts[$a]
+            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                -Key "updates/windows/Jolta-$MsixVersion-$a.msix" `
+                -FilePath $art.Msix -ContentType "application/msix"
+            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                -Key "updates/windows/Jolta-$MsixVersion-$a-portable.zip" `
+                -FilePath $art.Zip -ContentType "application/zip"
+        }
+        Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+            -Key "updates/windows/Jolta-$MsixVersion-SHA256SUMS.txt" `
+            -FilePath $checksumPath -ContentType "text/plain; charset=utf-8"
+
+        # Publish the live auto-update feeds and unversioned latest downloads.
+        foreach ($a in $ArchList) {
+            $art = $ArchArtifacts[$a]
+            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                -Key "updates/windows/Jolta-$a.appinstaller" `
+                -FilePath $art.AppInstaller -ContentType "application/appinstaller"
+            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                -Key "download/Jolta-$a.appinstaller" `
+                -FilePath $art.AppInstaller -ContentType "application/appinstaller"
+            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                -Key "download/Jolta-$a.msix" `
+                -FilePath $art.Msix -ContentType "application/msix"
+            Invoke-R2Put -WranglerPath $Wrangler -WranglerConfig $WranglerConfig `
+                -Key "download/Jolta-$a-portable.zip" `
+                -FilePath $art.Zip -ContentType "application/zip"
+        }
+
+        Write-Host "Verifying live jolta.app URLs..."
+        foreach ($a in $ArchList) {
+            $feedUrl = "${PublicFeedUrl}Jolta-$a.appinstaller"
+            $feedResp = Invoke-WebRequest -Uri $feedUrl -UseBasicParsing -ErrorAction Stop
+            if ($feedResp.Content -notmatch [regex]::Escape("Version=`"$MsixVersion`"") -or
+                $feedResp.Content -notmatch [regex]::Escape("Jolta-$MsixVersion-$a.msix")) {
+                throw "jolta.app does not serve $MsixVersion in $feedUrl."
+            }
+            foreach ($checkUrl in @(
+                "${PublicFeedUrl}Jolta-$MsixVersion-$a.msix",
+                "https://jolta.app/download/Jolta-$a.appinstaller",
+                "https://jolta.app/download/Jolta-$a.msix",
+                "https://jolta.app/download/Jolta-$a-portable.zip"
+            )) {
+                if (-not (Test-RemoteUrlExists -Url $checkUrl)) {
+                    throw "jolta.app does not serve $checkUrl."
+                }
+            }
+        }
+
+        Write-Host ""
+        Write-Host "=== Publishing to GitHub release v$TagVersion ==="
+        $ghChecksums = Join-Path $OutputDir "SHA256SUMS-windows.txt"
+        Copy-Item -Force $checksumPath $ghChecksums
+
+        $ghAssets = New-Object System.Collections.Generic.List[string]
+        foreach ($a in $ArchList) {
+            $art = $ArchArtifacts[$a]
+            $ghAssets.Add($art.Msix)
+            $ghAssets.Add($art.Zip)
+            $ghAssets.Add($art.AppInstaller)
+        }
+        $ghAssets.Add($ghChecksums)
+
+        & gh release view "v$TagVersion" *> $null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "Attaching Windows artifacts to existing GitHub release v$TagVersion..."
+            & gh release upload "v$TagVersion" @ghAssets --clobber
+            if ($LASTEXITCODE -ne 0) {
+                throw "gh release upload failed for v$TagVersion (exit code $LASTEXITCODE)."
+            }
+        } else {
+            if (-not $TagExists) {
+                & git -C $Root tag "v$TagVersion" HEAD
+                if ($LASTEXITCODE -ne 0) {
+                    throw "git tag v$TagVersion failed."
+                }
+                & git -C $Root push -q origin "v$TagVersion"
+                if ($LASTEXITCODE -ne 0) {
+                    throw "git push origin v$TagVersion failed."
+                }
+            }
+
+            $previousTag = (& git -C $Root describe --tags --abbrev=0 --match "v*" --exclude "v$TagVersion" HEAD 2>$null)
+            if ($LASTEXITCODE -ne 0) { $previousTag = "" } else { $previousTag = ($previousTag | Select-Object -First 1).Trim() }
+
+            $notesLines = New-Object System.Collections.Generic.List[string]
+            $notesLines.Add("Downloads:")
+            $notesLines.Add("- Mac (Apple silicon, macOS 15.4 or later): https://jolta.app/download/Jolta.zip")
+            $notesLines.Add("- Windows x64 (Windows 10 or 11): https://jolta.app/download/Jolta-x64.appinstaller (portable: https://jolta.app/download/Jolta-x64-portable.zip)")
+            $notesLines.Add("- Windows ARM64 (Windows 10 or 11): https://jolta.app/download/Jolta-arm64.appinstaller (portable: https://jolta.app/download/Jolta-arm64-portable.zip)")
+            $notesLines.Add("")
+            $notesLines.Add("Installed copies update themselves.")
+            if ($previousTag) {
+                $notesLines.Add("")
+                $notesLines.Add("Changes since $($previousTag -replace '^v', ''):")
+                $notesLines.Add("")
+                $logLines = & git -C $Root log --no-merges --reverse --format="- %s" "$previousTag..HEAD"
+                foreach ($line in $logLines) {
+                    $notesLines.Add($line)
+                }
+            }
+
+            $notesPath = Join-Path $env:TEMP ("jolta-release-notes-{0}.md" -f $PID)
+            try {
+                Write-Utf8NoBom -Path $notesPath -Content (($notesLines -join "`n") + "`n")
+                & gh release create "v$TagVersion" @ghAssets --title "Jolta $TagVersion" --notes-file $notesPath --verify-tag
+                if ($LASTEXITCODE -ne 0) {
+                    throw "gh release create failed for v$TagVersion (exit code $LASTEXITCODE)."
+                }
+            } finally {
+                Remove-Item -Force -ErrorAction SilentlyContinue $notesPath
+            }
+        }
+
+        Write-Host ""
+        Write-Host "Jolta $TagVersion (MSIX $MsixVersion) for Windows ($($ArchList -join ', ')) is public:"
+        foreach ($a in $ArchList) {
+            Write-Host "  Feed:     ${PublicFeedUrl}Jolta-$a.appinstaller"
+            Write-Host "  Install:  https://jolta.app/download/Jolta-$a.appinstaller"
+            Write-Host "  Portable: https://jolta.app/download/Jolta-$a-portable.zip"
+        }
+        Write-Host "  GitHub:   v$TagVersion"
     }
 }
 finally {

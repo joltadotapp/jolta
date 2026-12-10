@@ -121,6 +121,8 @@ kbd { font-family: var(--sans); }
 .title .side { display: grid; gap: 1.1rem; justify-items: start; padding-bottom: .6rem; }
 .title p { margin: 0; color: var(--sky-ink-soft); font-size: 1.12rem; max-width: 30rem; text-wrap: pretty; }
 .title small { color: var(--sky-ink-soft); font-size: .86rem; }
+.title .dl-alt a { color: var(--sky-ink); text-decoration-color: color-mix(in srgb, currentColor 55%, transparent); }
+.title .dl-alt a:hover { text-decoration-color: currentColor; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.5rem; }
 .bigbolt { position: absolute; z-index: 4; right: max(1rem, calc((100% - 58rem) / 2 - 9rem)); top: 46%; width: clamp(4rem, 7vw, 7rem); opacity: 0; transform: translateY(-30px) scale(.9); pointer-events: none; filter: drop-shadow(0 0 40px rgba(255,200,60,.6)); }
 .sky.zero .bigbolt { opacity: 1; transform: none; transition: opacity .25s, transform .7s var(--ease); }
@@ -219,6 +221,10 @@ h2 { margin: 0; font: 400 clamp(2.4rem, 5vw, 4.2rem)/1 var(--serif); letter-spac
   background: linear-gradient(var(--page), var(--close-sky, var(--bottom)) 10rem, var(--close-sky, var(--bottom)) calc(100% - 12rem), var(--close-glow, var(--bottom)) calc(100% - 4rem)); color: var(--close-ink); text-align: center; transition: background .9s; }
 .close::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; height: 3rem; background: linear-gradient(var(--close-near, var(--mid)), var(--page)); }
 .close .btn { background: var(--close-btn); color: var(--close-btn-ink); }
+.close .btn-outline { background: transparent; color: var(--close-ink); border: 1.5px solid color-mix(in srgb, var(--close-ink) 55%, transparent); box-shadow: none; }
+.close .btn-outline:hover { background: color-mix(in srgb, var(--close-ink) 12%, transparent); border-color: var(--close-ink); filter: none; }
+.download-row { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem 1rem; }
+.close .download-links { font-size: .9rem; opacity: .9; }
 .close p { color: var(--close-ink-soft); }
 .close .stars { inset: 7rem 0 45%; }
 .close .wrap { position: relative; z-index: 5; display: grid; justify-items: center; gap: 1.25rem; }

@@ -1,19 +1,25 @@
 // jolta.app: the pages in public/, and the release files in the R2 bucket under the same
 // paths they had on the old server, because installed copies of Jolta check
-// /updates/mac/appcast.xml for updates.
+// /updates/mac/appcast.xml and /updates/windows/Jolta-<arch>.appinstaller for updates.
 
 const RELEASE_PREFIXES = ["updates/", "download/"];
 
 const CONTENT_TYPES = {
   xml: "application/xml",
+  appinstaller: "application/appinstaller",
+  msix: "application/msix",
+  msixbundle: "application/msixbundle",
   zip: "application/zip",
   delta: "application/octet-stream",
+  txt: "text/plain; charset=utf-8",
   html: "text/html; charset=utf-8",
 };
 
-// A versioned zip never changes once published; the appcast and download/Jolta.zip change
-// with every release.
-const IMMUTABLE = /^updates\/mac\/[^/]+-\d[^/]*\.(zip|delta)$/;
+// Versioned archives and packages never change once published; the update feeds
+// (appcast.xml, Jolta-<arch>.appinstaller) and latest links under download/ change with
+// every release.
+const IMMUTABLE =
+  /^updates\/(?:mac\/[^/]+-\d[^/]*\.(?:zip|delta)|windows\/[^/]+-\d[^/]*\.(?:msix|msixbundle|zip|txt))$/;
 
 // The pages load only their own stylesheet, fonts and scripts from jolta.app:
 // no inline script and nothing from another site.
@@ -106,7 +112,8 @@ async function release(request, env, key) {
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   if (!headers.has("content-type")) {
-    headers.set("content-type", CONTENT_TYPES[key.split(".").pop()] ?? "application/octet-stream");
+    const ext = key.split(".").pop()?.toLowerCase();
+    headers.set("content-type", CONTENT_TYPES[ext] ?? "application/octet-stream");
   }
   headers.set("etag", object.httpEtag);
   headers.set("last-modified", object.uploaded.toUTCString());
