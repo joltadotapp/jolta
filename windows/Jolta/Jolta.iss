@@ -88,7 +88,10 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\Jolta.exe"; Description: "Launch Jolta"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\Jolta.exe"; Flags: nowait; Check: WizardSilent
+Filename: "{app}\Jolta.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
+
+[UninstallDelete]
+Type: files; Name: "{app}\.jolta-installed"
 
 [Code]
 const
@@ -165,8 +168,12 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
-    AddToPath(ExpandConstant('{app}\bin'));
+  if CurStep = ssPostInstall then
+  begin
+    SaveStringToFile(ExpandConstant('{app}\.jolta-installed'), 'installed', False);
+    if WizardIsTaskSelected('addtopath') then
+      AddToPath(ExpandConstant('{app}\bin'));
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

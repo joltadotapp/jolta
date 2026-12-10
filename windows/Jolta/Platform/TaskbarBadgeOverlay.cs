@@ -27,6 +27,9 @@ public sealed class TaskbarBadgeOverlay : IDisposable
     private const byte AccentB = 0x2B;
 
     private readonly IntPtr _hwnd;
+    private readonly uint _taskbarButtonCreatedMsg;
+    private readonly SubclassProc _subclassProc;
+    private bool _subclassed;
     private ITaskbarList3? _taskbar;
     private IntPtr _currentIcon;
     private uint _lastCount;
@@ -35,6 +38,25 @@ public sealed class TaskbarBadgeOverlay : IDisposable
     public TaskbarBadgeOverlay(IntPtr mainWindowHandle)
     {
         _hwnd = mainWindowHandle;
+        _taskbarButtonCreatedMsg = RegisterWindowMessageW("TaskbarButtonCreated");
+        _subclassProc = WindowSubclassProc;
+        if (_hwnd != IntPtr.Zero && _taskbarButtonCreatedMsg != 0)
+        {
+            _subclassed = SetWindowSubclass(_hwnd, _subclassProc, new UIntPtr(1), IntPtr.Zero);
+        }
+    }
+
+    private IntPtr WindowSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, IntPtr dwRefData)
+    {
+        if (uMsg == _taskbarButtonCreatedMsg && !_disposed)
+        {
+            ReleaseTaskbar();
+            if (_lastCount > 0)
+            {
+                ApplyCount(_lastCount);
+            }
+        }
+        return DefSubclassProc(hWnd, uMsg, wParam, lParam);
     }
 
     public void SetCount(uint count)
@@ -243,6 +265,12 @@ public sealed class TaskbarBadgeOverlay : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        if (_subclassed && _hwnd != IntPtr.Zero)
+        {
+            try { RemoveWindowSubclass(_hwnd, _subclassProc, new UIntPtr(1)); } catch { }
+            _subclassed = false;
+        }
+
         try
         {
             if (_taskbar is not null && _hwnd != IntPtr.Zero)
@@ -384,7 +412,23 @@ public sealed class TaskbarBadgeOverlay : IDisposable
     [DllImport("user32.dll")]
     private static extern IntPtr CreateIconIndirect(ref ICONINFO piconinfo);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DestroyIcon(IntPtr hIcon);
+
+    private delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, IntPtr dwRefData);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessageW(string lpString);
+
+    [DllImport("comctl32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, UIntPtr uIdSubclass, IntPtr dwRefData);
+
+    [DllImport("comctl32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RemoveWindowSubclass(IntPtr hWnd, SubclassProc pfnSubclass, UIntPtr uIdSubclass);
+
+    [DllImport("comctl32.dll", ExactSpelling = true)]
+    private static extern IntPtr DefSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
 }

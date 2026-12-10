@@ -209,8 +209,8 @@ if [ $PUBLIC = 1 ]; then
         {
             echo "Downloads:"
             echo "- Mac (Apple silicon, macOS 15.4 or later): https://jolta.app/download/Jolta.zip"
-            echo "- Windows x64 (Windows 10 or 11): https://jolta.app/download/Jolta-x64.appinstaller (portable: https://jolta.app/download/Jolta-x64-portable.zip)"
-            echo "- Windows ARM64 (Windows 10 or 11): https://jolta.app/download/Jolta-arm64.appinstaller (portable: https://jolta.app/download/Jolta-arm64-portable.zip)"
+            echo "- Windows x64 (Windows 10 or 11): https://jolta.app/download/Jolta-Setup-x64.exe (portable: https://jolta.app/download/Jolta-x64-portable.zip)"
+            echo "- Windows ARM64 (Windows 10 or 11): https://jolta.app/download/Jolta-Setup-arm64.exe (portable: https://jolta.app/download/Jolta-arm64-portable.zip)"
             echo
             echo "Installed copies update themselves."
             if [ -n "$PREVIOUS" ]; then

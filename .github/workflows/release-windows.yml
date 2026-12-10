@@ -21,16 +21,11 @@ on:
           - both
           - arm64
           - x64
-      skip_core:
-        description: "Reuse prebuilt Rust core binaries on the runner"
+      publish_r2:
+        description: "Also publish signed installers and latest.json to jolta.app (requires arch=both)"
         required: false
         type: boolean
         default: false
-      publish_r2:
-        description: "Also publish signed installers and latest.json to jolta.app (Cloudflare R2)"
-        required: false
-        type: boolean
-        default: true
       publish_github_release:
         description: "Attach signed Windows assets to the GitHub release for this tag"
         required: false
@@ -84,7 +79,8 @@ jobs:
           CARGO_TARGET_DIR: C:\actions-runner\_cache\jolta-target
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_ARCH: ${{ inputs.arch }}
-          INPUT_SKIP_CORE: ${{ inputs.skip_core }}
+          INPUT_PUBLISH_R2: ${{ inputs.publish_r2 }}
+          EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
@@ -94,6 +90,11 @@ jobs:
           $arch = if ($env:INPUT_ARCH) { $env:INPUT_ARCH.Trim() } else { "both" }
           if ($arch -notin @("both", "arm64", "x64")) {
               throw "Invalid arch '$arch'."
+          }
+
+          $willPublishR2 = ($env:EVENT_NAME -eq "push" -or $env:INPUT_PUBLISH_R2 -eq "true")
+          if ($willPublishR2 -and $arch -ne "both") {
+              throw "Publishing to jolta.app requires arch='both' so latest.json never drops an architecture. Use publish_r2=false for single-arch test builds."
           }
 
           $version = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.Trim() } elseif ($env:REF_TYPE -eq "tag") { $env:REF_NAME.Trim() } else { "" }
@@ -110,9 +111,6 @@ jobs:
           }
           if ($version) {
               $releaseArgs.Version = $version
-          }
-          if ($env:INPUT_SKIP_CORE -eq "true") {
-              $releaseArgs.SkipCore = $true
           }
 
           & .\scripts\release.ps1 @releaseArgs
@@ -206,7 +204,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish signed installers and latest.json to jolta.app (Cloudflare R2)
-        if: ${{ github.ref_type == 'tag' || inputs.publish_r2 == true }}
+        if: ${{ github.event_name == 'push' || inputs.publish_r2 == true }}
         shell: pwsh
         run: |
           Set-StrictMode -Version Latest
@@ -232,6 +230,37 @@ jobs:
           $latest = Get-Content -Path "dist\windows\latest.json" -Raw | ConvertFrom-Json
           $setupFiles = @(Get-ChildItem -Path "dist\windows" -Filter "Jolta-Setup-*.exe" -File)
           $zipFiles = @(Get-ChildItem -Path "dist\windows" -Filter "Jolta-*-portable.zip" -File)
+          if (-not $latest.arm64 -or -not $latest.x64) {
+              throw "Refusing to publish latest.json without both arm64 and x64 entries."
+          }
+
+          function Test-R2UrlExists([string]$Url) {
+              try {
+                  $resp = Invoke-WebRequest -Uri $Url -Method Head -MaximumRedirection 5 -UseBasicParsing -ErrorAction Stop
+                  return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 300)
+              } catch {
+                  $status = $null
+                  if ($_.Exception -and $_.Exception.Response) {
+                      try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+                  }
+                  if ($status -eq 404) { return $false }
+                  throw "Could not check '$Url': $($_.Exception.Message)"
+              }
+          }
+
+          # Never overwrite already-published immutable versioned files (cached for 1 year by the Worker).
+          foreach ($f in $setupFiles) {
+              $url = "https://jolta.app/updates/windows/$($f.Name)"
+              if (Test-R2UrlExists $url) {
+                  throw "Immutable release file already exists at $url; bump the version instead of overwriting."
+              }
+          }
+          foreach ($f in $zipFiles) {
+              $url = "https://jolta.app/updates/windows/$($f.Name)"
+              if (Test-R2UrlExists $url) {
+                  throw "Immutable release file already exists at $url; bump the version instead of overwriting."
+              }
+          }
 
           # Upload immutable versioned assets first so latest.json never points at 404s.
           foreach ($f in $setupFiles) {
@@ -255,7 +284,7 @@ jobs:
           Put-R2 "updates/windows/latest.json" "dist\windows\latest.json" "application/json; charset=utf-8"
 
       - name: Attach signed assets to GitHub release
-        if: ${{ github.ref_type == 'tag' || inputs.publish_github_release == true }}
+        if: ${{ github.event_name == 'push' || inputs.publish_github_release == true }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

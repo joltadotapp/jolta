@@ -57,6 +57,7 @@ public sealed partial class SettingsWindow : Window
     private int _markedSearchIndex;
     private bool _searchFocused;
     private bool _sidebarKeyboardFocused;
+    private Border? _selectedNavCaret;
 
     public SettingsWindow(
         AppModel model,
@@ -300,6 +301,11 @@ public sealed partial class SettingsWindow : Window
             return;
         }
 
+        if (RootGrid.XamlRoot is { } xr && VisualTreeHelper.GetOpenPopupsForXamlRoot(xr).Count > 0)
+        {
+            return;
+        }
+
         if (e.Key == VirtualKey.Escape)
         {
             if (!string.IsNullOrEmpty(_searchQuery))
@@ -374,7 +380,7 @@ public sealed partial class SettingsWindow : Window
         _searchFocused = true;
         _sidebarKeyboardFocused = false;
         UpdateSearchBoxVisuals();
-        RebuildNav();
+        UpdateSidebarFocusIndicator();
     }
 
     private void OnSidebarSearchLostFocus(object sender, RoutedEventArgs e)
@@ -394,7 +400,7 @@ public sealed partial class SettingsWindow : Window
         if (!_sidebarKeyboardFocused)
         {
             _sidebarKeyboardFocused = true;
-            RebuildNav();
+            UpdateSidebarFocusIndicator();
         }
     }
 
@@ -403,7 +409,17 @@ public sealed partial class SettingsWindow : Window
         if (_sidebarKeyboardFocused)
         {
             _sidebarKeyboardFocused = false;
-            RebuildNav();
+            UpdateSidebarFocusIndicator();
+        }
+    }
+
+    private void UpdateSidebarFocusIndicator()
+    {
+        if (_selectedNavCaret is not null && string.IsNullOrEmpty(_searchQuery.Trim()))
+        {
+            _selectedNavCaret.Visibility = _sidebarKeyboardFocused
+                ? Visibility.Visible
+                : Visibility.Collapsed;
         }
     }
 
@@ -675,6 +691,7 @@ public sealed partial class SettingsWindow : Window
     private void RebuildNav()
     {
         var t = _themeStore.Active;
+        _selectedNavCaret = null;
         NavStack.Children.Clear();
 
         var groups = BuildNavGroups();
@@ -772,7 +789,7 @@ public sealed partial class SettingsWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        if (selected && marked)
+        if (selected)
         {
             var caret = new Border
             {
@@ -783,9 +800,11 @@ public sealed partial class SettingsWindow : Window
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(1.5, 0, 0, 0),
+                Visibility = marked ? Visibility.Visible : Visibility.Collapsed,
             };
             Grid.SetColumn(caret, 0);
             grid.Children.Add(caret);
+            _selectedNavCaret = caret;
         }
 
         var icon = new TextBlock
@@ -823,8 +842,8 @@ public sealed partial class SettingsWindow : Window
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(8),
             Height = 28,
-            UseSystemFocusVisuals = false,
-            IsTabStop = false,
+            UseSystemFocusVisuals = true,
+            IsTabStop = true,
         };
 
         rowBtn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(selected ? t.FocusFill : t.HoverFill);
@@ -896,8 +915,8 @@ public sealed partial class SettingsWindow : Window
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(8),
             Height = 28,
-            UseSystemFocusVisuals = false,
-            IsTabStop = false,
+            UseSystemFocusVisuals = true,
+            IsTabStop = true,
         };
 
         btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(t.HoverFill);

@@ -3366,6 +3366,8 @@ public sealed partial class MainWindow : Window
     private const int VK_SHIFT = 0x10;
     private const int VK_CONTROL = 0x11;
     private const int VK_MENU = 0x12;
+    private const int VK_LWIN = 0x5B;
+    private const int VK_RWIN = 0x5C;
 
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 
@@ -3507,6 +3509,11 @@ public sealed partial class MainWindow : Window
                 if (IsReaderWebViewFocused())
                 {
                     int vkCode = Marshal.ReadInt32(lParam);
+                    bool win = ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
+                    if (win)
+                    {
+                        return CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+                    }
                     bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
                     bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
                     bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;

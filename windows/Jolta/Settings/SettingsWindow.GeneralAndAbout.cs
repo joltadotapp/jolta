@@ -252,9 +252,18 @@ public sealed partial class SettingsWindow
 
             if (st.Phase == UpdatePhase.Available)
             {
-                controls.Children.Add(MakeSmallButton(
-                    $"Install {st.AvailableVersion} & Restart",
-                    () => _ = _updater.DownloadAndInstallAsync()));
+                if (WindowsUpdater.IsInstalledCopy)
+                {
+                    controls.Children.Add(MakeSmallButton(
+                        $"Install {st.AvailableVersion} & Restart",
+                        () => _ = _updater.DownloadAndInstallAsync()));
+                }
+                else
+                {
+                    controls.Children.Add(MakeSmallButton(
+                        $"Download {st.AvailableVersion} Portable ZIP",
+                        () => OpenExternalUrl(WindowsUpdater.PortableDownloadUrl)));
+                }
             }
             else
             {

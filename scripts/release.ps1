@@ -741,9 +741,14 @@ if ($Public) {
         $TagExists = $true
     }
     foreach ($a in $ArchList) {
-        $publishedUrl = if ($PortableOnly) { "${PublicFeedUrl}Jolta-$MsixVersion-$a-portable.zip" } else { "${PublicFeedUrl}Jolta-Setup-$MsixVersion-$a.exe" }
-        if (Test-RemoteUrlExists -Url $publishedUrl) {
-            throw "Jolta $MsixVersion ($a) is already published at $publishedUrl; pick a new version."
+        $urlsToCheck = @("${PublicFeedUrl}Jolta-$MsixVersion-$a-portable.zip")
+        if (-not $PortableOnly) {
+            $urlsToCheck = @("${PublicFeedUrl}Jolta-Setup-$MsixVersion-$a.exe") + $urlsToCheck
+        }
+        foreach ($publishedUrl in $urlsToCheck) {
+            if (Test-RemoteUrlExists -Url $publishedUrl) {
+                throw "Jolta $MsixVersion ($a) is already published at $publishedUrl; pick a new version."
+            }
         }
     }
 }
@@ -846,11 +851,12 @@ try {
 
             $archNativeDir = Join-Path $NativeDir $a
             $archHelpersDir = Join-Path $HelpersDir $a
+            $cargoTargetBase = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "target" }
 
             # Ensure Rust FFI DLL is staged (strictly arch-specific, never flat host fallback).
             $ffiSrc = Find-FirstExisting @(
                 (Join-Path $archNativeDir "jolta_ffi.dll"),
-                (Join-Path $Root "target\$rustTarget\release\jolta_ffi.dll")
+                (Join-Path $cargoTargetBase "$rustTarget\release\jolta_ffi.dll")
             )
             if (-not $ffiSrc) {
                 throw "Missing $a jolta_ffi.dll. Run scripts/build-core.ps1 -Release -Arch $a first."
@@ -865,7 +871,7 @@ try {
             # Stage Rust CLI in bin\jolta.exe (avoids NTFS case collision with Jolta.exe).
             $cliSrc = Find-FirstExisting @(
                 (Join-Path $archHelpersDir "jolta.exe"),
-                (Join-Path $Root "target\$rustTarget\release\jolta.exe")
+                (Join-Path $cargoTargetBase "$rustTarget\release\jolta.exe")
             )
             if (-not $cliSrc) {
                 throw "Missing $a jolta.exe. Run scripts/build-core.ps1 -Release -Arch $a first."
@@ -879,7 +885,7 @@ try {
             # Stage MCP stdio bridge at root (matches SettingsWindow.McpHelperPath and AppExecutionAlias).
             $mcpSrc = Find-FirstExisting @(
                 (Join-Path $archHelpersDir "jolta-mcp.exe"),
-                (Join-Path $Root "target\$rustTarget\release\jolta-mcp.exe")
+                (Join-Path $cargoTargetBase "$rustTarget\release\jolta-mcp.exe")
             )
             if (-not $mcpSrc) {
                 throw "Missing $a jolta-mcp.exe. Run scripts/build-core.ps1 -Release -Arch $a first."
@@ -891,7 +897,7 @@ try {
             # Stage local AI helper plus llama.dll and dynamic ggml*.dll backends (CPU variants + optional Vulkan GPU).
             $aiSrc = Find-FirstExisting @(
                 (Join-Path $archHelpersDir "jolta-ai.exe"),
-                (Join-Path $Root "target\ai\$rustTarget\release\jolta-ai.exe")
+                (Join-Path $cargoTargetBase "ai\$rustTarget\release\jolta-ai.exe")
             )
             if (-not $aiSrc) {
                 throw "Missing $a jolta-ai.exe. Run scripts/build-core.ps1 -Release -Arch $a first."
@@ -902,7 +908,7 @@ try {
 
             foreach ($aiDllDir in @(
                 $archHelpersDir,
-                (Join-Path $Root "target\ai\$rustTarget\release")
+                (Join-Path $cargoTargetBase "ai\$rustTarget\release")
             )) {
                 if (Test-Path $aiDllDir) {
                     Get-ChildItem -Path $aiDllDir -File -ErrorAction SilentlyContinue |

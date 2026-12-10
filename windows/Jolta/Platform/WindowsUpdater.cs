@@ -52,9 +52,29 @@ public sealed record UpdateState(
 public sealed class WindowsUpdater : IDisposable
 {
     public const string DefaultFeedUrl = "https://jolta.app/updates/windows/latest.json";
-    private const string ExpectedPublisherCn = "CN=Layer7";
-    private const string ExpectedPublisherO = "O=Layer7";
-    private const string ExpectedPublisherC = "C=BE";
+
+    // Exact X.500 RDN set for CN=Layer7, O=Layer7, L=Zedelgem, S=West-Vlaanderen, C=BE
+    private static readonly Dictionary<string, string> ExpectedPublisherRdns = new(StringComparer.Ordinal)
+    {
+        ["2.5.4.3"] = "Layer7",          // CN
+        ["2.5.4.10"] = "Layer7",         // O
+        ["2.5.4.7"] = "Zedelgem",        // L
+        ["2.5.4.8"] = "West-Vlaanderen", // S
+        ["2.5.4.6"] = "BE",              // C
+    };
+
+    /// <summary>
+    /// True when the running executable belongs to a Jolta Setup installation (which writes
+    /// a Jolta-specific <c>.jolta-installed</c> marker next to <c>Jolta.exe</c>). Portable ZIP
+    /// copies omit this file and link users to the portable ZIP download instead of running Setup.
+    /// </summary>
+    public static bool IsInstalledCopy =>
+        File.Exists(Path.Combine(AppContext.BaseDirectory, ".jolta-installed"));
+
+    public static string PortableDownloadUrl =>
+        RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? "https://jolta.app/download/Jolta-arm64-portable.zip"
+            : "https://jolta.app/download/Jolta-x64-portable.zip";
 
     private static readonly HttpClient Http = CreateHttpClient();
 
@@ -367,39 +387,48 @@ public sealed class WindowsUpdater : IDisposable
     }
 
     /// <summary>
-    /// Validates both the Windows Authenticode trust chain (<c>WinVerifyTrust</c>) and the
-    /// signing certificate subject (Layer7, Belgium) before executing any downloaded installer.
+    /// Validates the Windows Authenticode trust chain (<c>WinVerifyTrust</c>) and checks that
+    /// the exact leaf signing certificate validated by <c>WinVerifyTrust</c> matches the full
+    /// Layer7 publisher subject (<c>CN=Layer7, O=Layer7, L=Zedelgem, S=West-Vlaanderen, C=BE</c>).
     /// </summary>
     public static void VerifyAuthenticodeSignature(string filePath)
     {
-        int status = VerifyTrustChain(filePath);
+        (int status, X500DistinguishedName? signerSubject) = VerifyTrustAndReadSigner(filePath);
         if (status != 0)
         {
             throw new UnauthorizedAccessException($"Installer Authenticode signature is not trusted (WinVerifyTrust 0x{status:X8}).");
         }
-
-        string subject;
-        try
+        if (signerSubject is null)
         {
-#pragma warning disable SYSLIB0057
-            using var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(filePath));
-            subject = cert.Subject ?? "";
-#pragma warning restore SYSLIB0057
+            throw new UnauthorizedAccessException("Could not read the signing certificate validated by WinVerifyTrust.");
         }
-        catch (Exception ex)
+        if (!MatchesExactPublisher(signerSubject))
         {
-            throw new UnauthorizedAccessException($"Could not read installer signing certificate: {ex.Message}", ex);
+            throw new UnauthorizedAccessException($"Installer is signed by unexpected publisher '{signerSubject.Name}'.");
         }
+    }
 
-        bool matchesPublisher =
-            subject.Contains(ExpectedPublisherCn, StringComparison.OrdinalIgnoreCase) &&
-            subject.Contains(ExpectedPublisherO, StringComparison.OrdinalIgnoreCase) &&
-            subject.Contains(ExpectedPublisherC, StringComparison.OrdinalIgnoreCase);
-
-        if (!matchesPublisher)
+    private static bool MatchesExactPublisher(X500DistinguishedName subjectName)
+    {
+        var seen = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var rdn in subjectName.EnumerateRelativeDistinguishedNames(reversed: false))
         {
-            throw new UnauthorizedAccessException($"Installer is signed by unexpected publisher '{subject}'.");
+            if (rdn.HasMultipleElements) return false;
+            string? oid = rdn.GetSingleElementType().Value;
+            string? val = rdn.GetSingleElementValue();
+            if (string.IsNullOrEmpty(oid) || val is null) return false;
+            if (!seen.TryAdd(oid, val)) return false;
         }
+        if (seen.Count != ExpectedPublisherRdns.Count) return false;
+        foreach (var (oid, expectedValue) in ExpectedPublisherRdns)
+        {
+            if (!seen.TryGetValue(oid, out var actualValue) ||
+                !string.Equals(actualValue, expectedValue, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static string ReadCurrentVersionString()
@@ -469,7 +498,7 @@ public sealed class WindowsUpdater : IDisposable
     private const uint WtdStateActionClose = 2;
     private const uint WtdRevocationCheckChain = 0x00000040;
 
-    private static int VerifyTrustChain(string filePath)
+    private static (int Status, X500DistinguishedName? SignerSubject) VerifyTrustAndReadSigner(string filePath)
     {
         IntPtr filePathPtr = Marshal.StringToCoTaskMemUni(filePath);
         IntPtr fileInfoPtr = IntPtr.Zero;
@@ -498,16 +527,52 @@ public sealed class WindowsUpdater : IDisposable
 
             Guid action = WintrustActionGenericVerifyV2;
             int result = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            X500DistinguishedName? signerSubject = null;
 
-            data.dwStateAction = WtdStateActionClose;
-            _ = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            return result;
+            try
+            {
+                if (result == 0 && data.hWVTStateData != IntPtr.Zero)
+                {
+                    IntPtr provData = WTHelperProvDataFromStateData(data.hWVTStateData);
+                    if (provData != IntPtr.Zero)
+                    {
+                        IntPtr signer = WTHelperGetProvSignerFromChain(provData, 0, false, 0);
+                        if (signer != IntPtr.Zero)
+                        {
+                            IntPtr provCertPtr = WTHelperGetProvCertFromChain(signer, 0);
+                            if (provCertPtr != IntPtr.Zero)
+                            {
+                                var provCert = Marshal.PtrToStructure<CRYPT_PROVIDER_CERT>(provCertPtr);
+                                if (provCert.pCert != IntPtr.Zero)
+                                {
+                                    using var cert = new X509Certificate2(provCert.pCert);
+                                    signerSubject = cert.SubjectName;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                data.dwStateAction = WtdStateActionClose;
+                _ = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            }
+
+            return (result, signerSubject);
         }
         finally
         {
             if (fileInfoPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(fileInfoPtr);
             if (filePathPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(filePathPtr);
         }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CRYPT_PROVIDER_CERT
+    {
+        public uint cbStruct;
+        public IntPtr pCert;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -539,4 +604,17 @@ public sealed class WindowsUpdater : IDisposable
 
     [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
     private static extern int WinVerifyTrust(IntPtr hWnd, ref Guid pgActionID, ref WINTRUST_DATA pWVTData);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperProvDataFromStateData(IntPtr hStateData);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperGetProvSignerFromChain(
+        IntPtr pProvData,
+        uint idxSigner,
+        [MarshalAs(UnmanagedType.Bool)] bool fCounterSigner,
+        uint idxCounterSigner);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperGetProvCertFromChain(IntPtr pSgnr, uint idxCert);
 }
