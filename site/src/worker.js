@@ -6,6 +6,8 @@ const RELEASE_PREFIXES = ["updates/", "download/"];
 
 const CONTENT_TYPES = {
   xml: "application/xml",
+  json: "application/json; charset=utf-8",
+  exe: "application/vnd.microsoft.portable-executable",
   appinstaller: "application/appinstaller",
   msix: "application/msix",
   msixbundle: "application/msixbundle",
@@ -16,10 +18,10 @@ const CONTENT_TYPES = {
 };
 
 // Versioned archives and packages never change once published; the update feeds
-// (appcast.xml, Jolta-<arch>.appinstaller) and latest links under download/ change with
-// every release.
+// (appcast.xml, latest.json, Jolta-<arch>.appinstaller) and latest links under download/
+// change with every release.
 const IMMUTABLE =
-  /^updates\/(?:mac\/[^/]+-\d[^/]*\.(?:zip|delta)|windows\/[^/]+-\d[^/]*\.(?:msix|msixbundle|zip|txt))$/;
+  /^updates\/(?:mac\/[^/]+-\d[^/]*\.(?:zip|delta)|windows\/[^/]+-\d[^/]*\.(?:exe|msix|msixbundle|zip|txt))$/;
 
 // The pages load only their own stylesheet, fonts and scripts from jolta.app:
 // no inline script and nothing from another site.

@@ -86,6 +86,7 @@ public sealed class TrayIconController : IDisposable
     private bool _iconAdded;
     private bool _started;
     private bool _disposed;
+    private TaskbarBadgeOverlay? _taskbarBadge;
 
     /// <summary>True while the tray icon is registered in the notification area.</summary>
     public bool IsActive => _iconAdded && !_disposed;
@@ -142,6 +143,15 @@ public sealed class TrayIconController : IDisposable
 
             (_hIcon, _ownsIcon) = LoadTrayIcon();
             AddTrayIcon();
+
+            if (!WindowsNotifier.IsPackaged && _mainHwnd != IntPtr.Zero)
+            {
+                _taskbarBadge = new TaskbarBadgeOverlay(_mainHwnd);
+                if (UnreadCount > 0)
+                {
+                    _taskbarBadge.SetCount(UnreadCount);
+                }
+            }
         }
         catch
         {
@@ -227,6 +237,7 @@ public sealed class TrayIconController : IDisposable
         UnreadCount = count;
         string tip = count == 0 ? "Jolta" : $"Jolta \u2014 {count} unread";
         SetTooltip(tip);
+        _taskbarBadge?.SetCount(count);
     }
 
     /// <summary>
@@ -456,9 +467,10 @@ public sealed class TrayIconController : IDisposable
 
         if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg)
         {
-            // Explorer restarted; re-register the tray icon.
+            // Explorer restarted; re-register the tray icon and taskbar badge overlay.
             _iconAdded = false;
             AddTrayIcon();
+            _taskbarBadge?.Reapply();
             return IntPtr.Zero;
         }
 
@@ -548,6 +560,9 @@ public sealed class TrayIconController : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+
+        try { _taskbarBadge?.Dispose(); } catch { }
+        _taskbarBadge = null;
 
         try
         {

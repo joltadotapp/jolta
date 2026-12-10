@@ -26,6 +26,11 @@ on:
         required: false
         type: boolean
         default: false
+      publish_r2:
+        description: "Also publish signed installers and latest.json to jolta.app (Cloudflare R2)"
+        required: false
+        type: boolean
+        default: true
       publish_github_release:
         description: "Attach signed Windows assets to the GitHub release for this tag"
         required: false
@@ -74,6 +79,9 @@ jobs:
       - name: Build, package, and sign Windows release
         shell: pwsh
         env:
+          # Keep Rust/llama.cpp incremental artifacts outside the checkout so
+          # actions/checkout (clean: true) never wipes the build cache.
+          CARGO_TARGET_DIR: C:\actions-runner\_cache\jolta-target
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_ARCH: ${{ inputs.arch }}
           INPUT_SKIP_CORE: ${{ inputs.skip_core }}
@@ -91,7 +99,7 @@ jobs:
           $version = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.Trim() } elseif ($env:REF_TYPE -eq "tag") { $env:REF_NAME.Trim() } else { "" }
           $version = $version -replace '^v', ''
           if ($version -and $version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') {
-              throw "Invalid version '$version'. Expected 2 to 4 numeric components (for example, 0.7.16)."
+              throw "Invalid version '$version'. Expected 2 to 4 numeric components (for example, 0.7.17)."
           }
 
           $releaseArgs = @{
@@ -112,14 +120,13 @@ jobs:
               throw "scripts/release.ps1 failed with exit code $LASTEXITCODE."
           }
 
-      - name: Verify Authenticode signatures and MSIX publisher
+      - name: Verify Authenticode signatures and latest.json feed
         shell: pwsh
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
           Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-          $expectedPublisher = "CN=Layer7, O=Layer7, L=Zedelgem, S=West-Vlaanderen, C=BE"
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
               Where-Object { $_.Directory.Name -in @("arm64", "x64") } |
               Sort-Object { [Version]($_.Directory.Parent.Name) }, { $_.Directory.Name } -Descending |
@@ -143,27 +150,27 @@ jobs:
               }
           }
 
-          $msixFiles = @(Get-ChildItem -Path "dist\windows" -Filter "Jolta-*.msix" -File)
-          if ($msixFiles.Count -eq 0) {
-              throw "No MSIX files produced in dist\windows."
+          $setupFiles = @(Get-ChildItem -Path "dist\windows" -Filter "Jolta-Setup-*.exe" -File)
+          if ($setupFiles.Count -eq 0) {
+              throw "No Setup EXE installers produced in dist\windows."
           }
-          foreach ($msix in $msixFiles) {
-              Verify-Signature $msix.FullName
-              $zip = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
-              try {
-                  $entry = $zip.GetEntry("AppxManifest.xml")
-                  if (-not $entry) { throw "AppxManifest.xml missing from $($msix.Name)." }
-                  $reader = New-Object System.IO.StreamReader($entry.Open())
-                  try {
-                      $xml = $reader.ReadToEnd()
-                      if ($xml -notmatch [regex]::Escape("Publisher=`"$expectedPublisher`"")) {
-                          throw "Publisher mismatch in $($msix.Name) AppxManifest.xml."
-                      }
-                  } finally {
-                      $reader.Dispose()
-                  }
-              } finally {
-                  $zip.Dispose()
+          foreach ($exe in $setupFiles) {
+              Verify-Signature $exe.FullName
+          }
+
+          $latestPath = "dist\windows\latest.json"
+          if (-not (Test-Path $latestPath)) {
+              throw "dist\windows\latest.json missing."
+          }
+          $latest = Get-Content -Path $latestPath -Raw | ConvertFrom-Json
+          Write-Host "latest.json version=$($latest.version)"
+          foreach ($exe in $setupFiles) {
+              $arch = if ($exe.Name -match '-arm64\.exe$') { "arm64" } else { "x64" }
+              $entry = $latest.$arch
+              if (-not $entry) { throw "latest.json missing '$arch' entry." }
+              $actualHash = (Get-FileHash -Algorithm SHA256 -Path $exe.FullName).Hash.ToLowerInvariant()
+              if ($entry.sha256 -ne $actualHash) {
+                  throw "latest.json sha256 mismatch for $($exe.Name)."
               }
           }
 
@@ -198,6 +205,55 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Publish signed installers and latest.json to jolta.app (Cloudflare R2)
+        if: ${{ github.ref_type == 'tag' || inputs.publish_r2 == true }}
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $wrangler = "site\node_modules\.bin\wrangler.cmd"
+          if (-not (Test-Path $wrangler)) {
+              & npm --prefix site ci --no-fund --no-audit
+              if ($LASTEXITCODE -ne 0) { throw "npm --prefix site ci failed." }
+          }
+          $cfg = "site\wrangler.jsonc"
+          $whoami = (& $wrangler whoami --config $cfg 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $whoami -notmatch "You are logged in") {
+              throw "Cloudflare wrangler is not logged in on this runner: $whoami"
+          }
+
+          function Put-R2([string]$Key, [string]$File, [string]$ContentType) {
+              Write-Host "Uploading jolta-releases/$Key..."
+              & $wrangler r2 object put "jolta-releases/$Key" --file $File --content-type $ContentType --remote --config $cfg | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "wrangler r2 put failed for $Key." }
+          }
+
+          $latest = Get-Content -Path "dist\windows\latest.json" -Raw | ConvertFrom-Json
+          $setupFiles = @(Get-ChildItem -Path "dist\windows" -Filter "Jolta-Setup-*.exe" -File)
+          $zipFiles = @(Get-ChildItem -Path "dist\windows" -Filter "Jolta-*-portable.zip" -File)
+
+          # Upload immutable versioned assets first so latest.json never points at 404s.
+          foreach ($f in $setupFiles) {
+              Put-R2 "updates/windows/$($f.Name)" $f.FullName "application/vnd.microsoft.portable-executable"
+          }
+          foreach ($f in $zipFiles) {
+              Put-R2 "updates/windows/$($f.Name)" $f.FullName "application/zip"
+          }
+          $verPrefix = if ($setupFiles[0].Name -match '^Jolta-Setup-([0-9.]+)-') { $Matches[1] } else { $latest.version }
+          Put-R2 "updates/windows/Jolta-$verPrefix-SHA256SUMS.txt" "dist\windows\SHA256SUMS.txt" "text/plain; charset=utf-8"
+
+          # Now publish live unversioned download links and latest.json.
+          foreach ($f in $setupFiles) {
+              $arch = if ($f.Name -match '-arm64\.exe$') { "arm64" } else { "x64" }
+              Put-R2 "download/Jolta-Setup-$arch.exe" $f.FullName "application/vnd.microsoft.portable-executable"
+          }
+          foreach ($f in $zipFiles) {
+              $arch = if ($f.Name -match '-arm64-portable\.zip$') { "arm64" } else { "x64" }
+              Put-R2 "download/Jolta-$arch-portable.zip" $f.FullName "application/zip"
+          }
+          Put-R2 "updates/windows/latest.json" "dist\windows\latest.json" "application/json; charset=utf-8"
+
       - name: Attach signed assets to GitHub release
         if: ${{ github.ref_type == 'tag' || inputs.publish_github_release == true }}
         shell: pwsh
@@ -221,7 +277,7 @@ jobs:
           Copy-Item -Force "dist\windows\SHA256SUMS.txt" "dist\windows\SHA256SUMS-windows.txt"
           $assets = @(
               Get-ChildItem -Path "dist\windows" -File |
-                  Where-Object { $_.Name -like "Jolta-*.msix" -or $_.Name -like "Jolta-*.appinstaller" -or $_.Name -like "Jolta-*-portable.zip" -or $_.Name -eq "SHA256SUMS-windows.txt" } |
+                  Where-Object { $_.Name -like "Jolta-Setup-*.exe" -or $_.Name -like "Jolta-*-portable.zip" -or $_.Name -eq "latest.json" -or $_.Name -eq "SHA256SUMS-windows.txt" } |
                   Select-Object -ExpandProperty FullName
           )
           if ($assets.Count -eq 0) {

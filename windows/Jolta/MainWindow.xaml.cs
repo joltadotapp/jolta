@@ -41,6 +41,7 @@ public sealed partial class MainWindow : Window
     private WindowsNotifier? _notifier;
     private CalendarReminderScheduler? _reminderScheduler;
     private PowerWatcher? _powerWatcher;
+    private WindowsUpdater? _updater;
     private SettingsWindow? _settingsWindow;
 
     private bool _calendarMode;
@@ -257,6 +258,19 @@ public sealed partial class MainWindow : Window
                 try { Model.Core.CheckAway(); } catch { }
                 _reminderScheduler?.Refresh();
             }, Model.Core);
+
+            _updater = new WindowsUpdater(DispatcherQueue, () =>
+            {
+                Close();
+            });
+            _updater.BackgroundUpdateFound += ver =>
+            {
+                Model.ShowToast($"Jolta {ver} is available — open Settings › About to update");
+            };
+            if (!Model.NeedsAccount)
+            {
+                _updater.StartBackgroundChecks();
+            }
         }
         catch
         {
@@ -1337,7 +1351,8 @@ public sealed partial class MainWindow : Window
             },
             initialPage: page,
             onConnectCalendar: async accId => await OAuth.ConnectCalendarAsync(accId),
-            onOpenAwaySheet: () => DispatcherQueue.TryEnqueue(() => _ = ShowAwaySheetAsync()));
+            onOpenAwaySheet: () => DispatcherQueue.TryEnqueue(() => _ = ShowAwaySheetAsync()),
+            updater: _updater);
         _settingsWindow.Closed += (_, _) =>
         {
             _settingsWindow = null;
@@ -3537,6 +3552,7 @@ public sealed partial class MainWindow : Window
         RecordMemorySample("close");
         FlushTimings();
         _settingsWindow?.Close();
+        _updater?.Dispose();
         _powerWatcher?.Dispose();
         Program.UnregisterAppNotifications();
         _reminderScheduler?.Dispose();

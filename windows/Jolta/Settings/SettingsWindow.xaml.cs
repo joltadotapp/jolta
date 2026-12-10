@@ -50,6 +50,7 @@ public sealed partial class SettingsWindow : Window
     private readonly Func<Task> _onAddImap;
     private readonly Func<long, Task>? _onConnectCalendar;
     private readonly Action? _onOpenAwaySheet;
+    private readonly Platform.WindowsUpdater? _updater;
 
     private string _currentPage = "general";
     private string _searchQuery = "";
@@ -65,7 +66,8 @@ public sealed partial class SettingsWindow : Window
         Func<Task> onAddImap,
         string? initialPage = null,
         Func<long, Task>? onConnectCalendar = null,
-        Action? onOpenAwaySheet = null)
+        Action? onOpenAwaySheet = null,
+        Platform.WindowsUpdater? updater = null)
     {
         _model = model;
         _themeStore = themeStore;
@@ -74,6 +76,7 @@ public sealed partial class SettingsWindow : Window
         _onAddImap = onAddImap;
         _onConnectCalendar = onConnectCalendar;
         _onOpenAwaySheet = onOpenAwaySheet;
+        _updater = updater;
 
         // Ensure all Omarchy palettes are registered on the UI thread.
         _themeStore.RegisterPalettes(OmarchyPalettes.All);
@@ -85,6 +88,10 @@ public sealed partial class SettingsWindow : Window
         _model.AccountsChanged += OnAccountsChanged;
         _model.SyncStateChanged += OnSyncStateChanged;
         _model.CoreEventReceived += OnCoreEventReceived;
+        if (_updater is not null)
+        {
+            _updater.StateChanged += OnUpdaterStateChanged;
+        }
         Closed += OnWindowClosed;
 
         SelectPage(initialPage ?? "general");
@@ -182,6 +189,18 @@ public sealed partial class SettingsWindow : Window
         _model.AccountsChanged -= OnAccountsChanged;
         _model.SyncStateChanged -= OnSyncStateChanged;
         _model.CoreEventReceived -= OnCoreEventReceived;
+        if (_updater is not null)
+        {
+            _updater.StateChanged -= OnUpdaterStateChanged;
+        }
+    }
+
+    private void OnUpdaterStateChanged(Platform.UpdateState _)
+    {
+        if (_currentPage == "about")
+        {
+            RebuildCurrentPage();
+        }
     }
 
     private void OnThemeChanged()

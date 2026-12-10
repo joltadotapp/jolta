@@ -168,7 +168,8 @@ function Mount-ShortDrive {
     return $null
 }
 
-$AiRealTargetDir = Join-Path $Root "target\ai"
+$CargoTargetBase = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "target" }
+$AiRealTargetDir = Join-Path $CargoTargetBase "ai"
 $AiShortDrive = Mount-ShortDrive -TargetPath $AiRealTargetDir
 $AiTargetDir = if ($AiShortDrive) { "$AiShortDrive\" } else { $AiRealTargetDir }
 
@@ -184,14 +185,14 @@ try {
         & cargo build -p jolta-ffi --lib @cargoFlags
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-        $dllPath = Join-Path $Root "target\$triple\$Profile\jolta_ffi.dll"
+        $dllPath = Join-Path $CargoTargetBase "$triple\$Profile\jolta_ffi.dll"
         if (-not (Test-Path $dllPath)) {
             throw "Expected DLL not found: $dllPath"
         }
 
         $changedCs = 0
         if (-not $BindingsGenerated) {
-            $workDir = Join-Path $Root "target\jolta-ffi-cs"
+            $workDir = Join-Path $CargoTargetBase "jolta-ffi-cs"
             if (Test-Path $workDir) { Remove-Item -Recurse -Force $workDir }
             New-Item -ItemType Directory -Force -Path $workDir | Out-Null
 
@@ -296,8 +297,8 @@ try {
         $archHelpersDir = Join-Path $HelpersDir $archName
         New-Item -ItemType Directory -Force -Path $archHelpersDir | Out-Null
 
-        Copy-IfChanged (Join-Path $Root "target\$triple\$Profile\jolta.exe") (Join-Path $archHelpersDir "jolta.exe") | Out-Null
-        Copy-IfChanged (Join-Path $Root "target\$triple\$Profile\jolta-mcp.exe") (Join-Path $archHelpersDir "jolta-mcp.exe") | Out-Null
+        Copy-IfChanged (Join-Path $CargoTargetBase "$triple\$Profile\jolta.exe") (Join-Path $archHelpersDir "jolta.exe") | Out-Null
+        Copy-IfChanged (Join-Path $CargoTargetBase "$triple\$Profile\jolta-mcp.exe") (Join-Path $archHelpersDir "jolta-mcp.exe") | Out-Null
         Copy-IfChanged (Join-Path $AiRealTargetDir "$triple\release\jolta-ai.exe") (Join-Path $archHelpersDir "jolta-ai.exe") | Out-Null
 
         # Copy llama.dll / ggml*.dll (runtime core libs + dynamic CPU variants + ggml-vulkan.dll).

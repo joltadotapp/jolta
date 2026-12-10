@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Reflection;
+using Jolta.Platform;
 using JoltaFFI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 
 namespace Jolta.Settings;
 
@@ -211,13 +213,74 @@ public sealed partial class SettingsWindow
         var rows = new List<UIElement>
         {
             MakeValueRow("Version", version),
-            MakeInfoRow(
-                "Updates",
-                Platform.WindowsNotifier.IsPackaged
-                    ? "Jolta checks for new versions automatically through Windows App Installer."
-                    : "Download new releases from jolta.app or install the packaged Windows build for automatic updates."),
-            MakeSettingRow("Data folder", dataDir, openFolderBtn),
         };
+
+        if (WindowsNotifier.IsPackaged)
+        {
+            rows.Add(MakeInfoRow(
+                "Updates",
+                "Jolta checks for new versions automatically through Windows App Installer."));
+        }
+        else if (_updater is not null)
+        {
+            var st = _updater.State;
+            string detail = st.Phase switch
+            {
+                UpdatePhase.Checking => st.StatusText ?? "Checking for updates…",
+                UpdatePhase.UpToDate => st.StatusText ?? "You're up to date.",
+                UpdatePhase.Available => st.StatusText ?? $"Jolta {st.AvailableVersion} is available.",
+                UpdatePhase.Downloading => st.StatusText ?? "Downloading update…",
+                UpdatePhase.Verifying => st.StatusText ?? "Verifying signature…",
+                UpdatePhase.Installing => st.StatusText ?? "Installing update…",
+                UpdatePhase.Error => st.ErrorText ?? "Could not check for updates.",
+                _ => "Jolta checks jolta.app automatically for signed updates.",
+            };
+
+            var controls = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            if (!string.IsNullOrWhiteSpace(st.ReleaseNotesUrl) &&
+                st.Phase is UpdatePhase.Available or UpdatePhase.Error)
+            {
+                string notesUrl = st.ReleaseNotesUrl;
+                controls.Children.Add(MakeSmallButton("Release Notes", () => OpenExternalUrl(notesUrl)));
+            }
+
+            if (st.Phase == UpdatePhase.Available)
+            {
+                controls.Children.Add(MakeSmallButton(
+                    $"Install {st.AvailableVersion} & Restart",
+                    () => _ = _updater.DownloadAndInstallAsync()));
+            }
+            else
+            {
+                bool busy = st.Phase is UpdatePhase.Checking or UpdatePhase.Downloading or UpdatePhase.Verifying or UpdatePhase.Installing;
+                string btnLabel = st.Phase switch
+                {
+                    UpdatePhase.Checking => "Checking…",
+                    UpdatePhase.Downloading => "Downloading…",
+                    UpdatePhase.Verifying => "Verifying…",
+                    UpdatePhase.Installing => "Installing…",
+                    _ => "Check for Updates",
+                };
+                controls.Children.Add(MakeSmallButton(
+                    btnLabel,
+                    () => _ = _updater.CheckForUpdatesAsync(userInitiated: true),
+                    enabled: !busy));
+            }
+
+            rows.Add(MakeSettingRow("Updates", detail, controls, detailIsError: st.Phase == UpdatePhase.Error));
+        }
+        else
+        {
+            rows.Add(MakeInfoRow("Updates", "Download new releases from jolta.app."));
+        }
+
+        rows.Add(MakeSettingRow("Data folder", dataDir, openFolderBtn));
 
         PageContainer.Children.Add(MakeSection("Jolta", rows));
     }
