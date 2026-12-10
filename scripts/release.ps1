@@ -6,7 +6,9 @@
 #   scripts/release.ps1 -Arch both -Version 0.7.13               # arm64 + x64 local package
 #   scripts/release.ps1 -CertThumbprint <SHA1>                   # sign with cert in Windows store
 #   scripts/release.ps1 -PfxPath C:\certs\jolta.pfx -PfxPasswordEnv JOLTA_PFX_PASSWORD
-#   scripts/release.ps1 -Version 0.7.13 -Public -CertThumbprint <SHA1>
+#   scripts/release.ps1 -ArtifactSigningMetadata windows\artifact-signing-metadata.json
+#                                                                # sign with Azure Artifact Signing (OIDC / az login)
+#   scripts/release.ps1 -Version 0.7.16 -Public -ArtifactSigningMetadata windows\artifact-signing-metadata.json
 #                                                                # sign arm64 + x64, upload to jolta.app & GitHub
 [CmdletBinding()]
 param(
@@ -28,6 +30,10 @@ param(
     [string]$PfxPath = "",
 
     [string]$PfxPasswordEnv = "",
+
+    [string]$ArtifactSigningMetadata = "",
+
+    [string]$ArtifactSigningDlib = "",
 
     [string]$TimestampUrl = "http://timestamp.digicert.com",
 
@@ -75,20 +81,32 @@ if (-not $OutputDir) {
     $OutputDir = Join-Path $Root "dist\windows"
 }
 
-if ($CertThumbprint -and $PfxPath) {
-    throw "Specify either -CertThumbprint or -PfxPath, not both."
+$DefaultArtifactSigningPublisher = "CN=Layer7, O=Layer7, L=Zedelgem, S=West-Vlaanderen, C=BE"
+$DefaultArtifactSigningTimestampUrl = "http://timestamp.acs.microsoft.com"
+
+$signingModeCount = @($CertThumbprint, $PfxPath, $ArtifactSigningMetadata | Where-Object { $_ }).Count
+if ($signingModeCount -gt 1) {
+    throw "Specify only one signing mode: -CertThumbprint, -PfxPath, or -ArtifactSigningMetadata."
 }
 
-$ShouldSign = [bool]($CertThumbprint -or $PfxPath)
+$UseArtifactSigning = [bool]$ArtifactSigningMetadata
+if ($UseArtifactSigning -and -not $PSBoundParameters.ContainsKey("TimestampUrl")) {
+    $TimestampUrl = $DefaultArtifactSigningTimestampUrl
+}
+if ($UseArtifactSigning -and -not $TimestampUrl.Trim()) {
+    throw "Azure Artifact Signing issues short-lived certificates and requires a -TimestampUrl (for example, $DefaultArtifactSigningTimestampUrl)."
+}
+
+$ShouldSign = [bool]($CertThumbprint -or $PfxPath -or $UseArtifactSigning)
 if ($ShouldSign -and $AllowMissingOAuth) {
     throw "-AllowMissingOAuth cannot be used with signed releases."
 }
 if ($Public) {
     if (-not $Version.Trim()) {
-        throw "-Public requires an explicit -Version (for example, -Version 0.7.13)."
+        throw "-Public requires an explicit -Version (for example, -Version 0.7.16)."
     }
     if (-not $ShouldSign -and -not $PortableOnly) {
-        throw "-Public requires a signed release (-CertThumbprint or -PfxPath), or pass -PortableOnly to publish portable ZIPs only. Windows App Installer refuses unsigned MSIX packages."
+        throw "-Public requires a signed release (-ArtifactSigningMetadata, -CertThumbprint, or -PfxPath), or pass -PortableOnly to publish portable ZIPs only. Windows App Installer refuses unsigned MSIX packages."
     }
     if ($AllowMissingOAuth) {
         throw "-AllowMissingOAuth cannot be used with -Public releases."
@@ -132,8 +150,8 @@ function Resolve-OAuthClients {
     }
 }
 
-function Assert-PeArchitecture {
-    param([string]$FilePath, [string]$ExpectedArch)
+function Get-PeArchitecture {
+    param([string]$FilePath)
     if (-not (Test-Path $FilePath)) {
         throw "Expected binary missing: $FilePath"
     }
@@ -148,13 +166,19 @@ function Assert-PeArchitecture {
         throw "Not a valid PE binary (missing PE signature): $FilePath"
     }
     $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
-    $expectedMachine = switch ($ExpectedArch) {
-        "arm64" { [uint16]0xAA64 }
-        "x64"   { [uint16]0x8664 }
-        default { throw "Unsupported arch: $ExpectedArch" }
+    switch ($machine) {
+        0xAA64 { return "arm64" }
+        0x8664 { return "x64" }
+        0x014C { return "x86" }
+        default { return ("unknown(0x{0:X4})" -f $machine) }
     }
-    if ($machine -ne $expectedMachine) {
-        throw ("Architecture mismatch in {0}: expected {1} (0x{2:X4}), found 0x{3:X4}." -f $FilePath, $ExpectedArch, $expectedMachine, $machine)
+}
+
+function Assert-PeArchitecture {
+    param([string]$FilePath, [string]$ExpectedArch)
+    $actual = Get-PeArchitecture -FilePath $FilePath
+    if ($actual -ne $ExpectedArch) {
+        throw ("Architecture mismatch in {0}: expected {1}, found {2}." -f $FilePath, $ExpectedArch, $actual)
     }
 }
 
@@ -235,17 +259,24 @@ function Resolve-MsixVersion {
 }
 
 function Find-WindowsSdkTool {
-    param([string]$ToolName)
+    param(
+        [string]$ToolName,
+        [string]$PreferredArch = ""
+    )
 
     $kitRoots = @(
         "C:\Program Files (x86)\Windows Kits\10\bin",
         "C:\Program Files\Windows Kits\10\bin"
     )
-    $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-    $archOrder = switch ($hostArch) {
-        "arm64" { @("arm64", "x64", "x86") }
-        "x64"   { @("x64", "x86") }
-        default { @("x86", "x64") }
+    if ($PreferredArch) {
+        $archOrder = @($PreferredArch.ToLowerInvariant())
+    } else {
+        $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+        $archOrder = switch ($hostArch) {
+            "arm64" { @("arm64", "x64", "x86") }
+            "x64"   { @("x64", "x86") }
+            default { @("x86", "x64") }
+        }
     }
 
     foreach ($kitRoot in $kitRoots) {
@@ -261,10 +292,75 @@ function Find-WindowsSdkTool {
         }
     }
 
-    $cmd = Get-Command $ToolName -ErrorAction SilentlyContinue
-    if ($cmd) {
-        return $cmd.Source
+    if (-not $PreferredArch) {
+        $cmd = Get-Command $ToolName -ErrorAction SilentlyContinue
+        if ($cmd) {
+            return $cmd.Source
+        }
     }
+    return $null
+}
+
+function Find-ArtifactSigningDlib {
+    param([string]$ExplicitPath = "")
+
+    $direct = if ($ExplicitPath) { $ExplicitPath } elseif ($env:ARTIFACT_SIGNING_DLIB) { $env:ARTIFACT_SIGNING_DLIB } else { "" }
+    if ($direct) {
+        if (-not (Test-Path $direct)) {
+            throw "Artifact Signing dlib not found at '$direct'."
+        }
+        return (Resolve-Path $direct).Path
+    }
+
+    $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+    $archOrder = switch ($hostArch) {
+        "arm64" { @("arm64", "x64", "x86") }
+        "x64"   { @("x64", "x86") }
+        default { @("x86", "x64") }
+    }
+
+    $roots = @(
+        (Join-Path $env:LOCALAPPDATA "Microsoft\MicrosoftArtifactSigningClientTools"),
+        (Join-Path $env:LOCALAPPDATA "Microsoft\MicrosoftTrustedSigningClientTools"),
+        "C:\Program Files\MicrosoftArtifactSigningClientTools",
+        "C:\Program Files\MicrosoftTrustedSigningClientTools",
+        "C:\Program Files (x86)\MicrosoftArtifactSigningClientTools",
+        "C:\Program Files (x86)\MicrosoftTrustedSigningClientTools"
+    )
+
+    foreach ($root in $roots) {
+        if (-not $root -or -not (Test-Path $root)) { continue }
+        foreach ($archDir in $archOrder) {
+            $archCandidate = Join-Path $root (Join-Path $archDir "Azure.CodeSigning.Dlib.dll")
+            if (Test-Path $archCandidate) {
+                return (Resolve-Path $archCandidate).Path
+            }
+        }
+        $flatCandidate = Join-Path $root "Azure.CodeSigning.Dlib.dll"
+        if (Test-Path $flatCandidate) {
+            return (Resolve-Path $flatCandidate).Path
+        }
+        $nested = Get-ChildItem -Path $root -Recurse -Filter "Azure.CodeSigning.Dlib.dll" -File -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if ($nested) {
+            return $nested.FullName
+        }
+    }
+
+    $nugetBase = Join-Path $env:USERPROFILE ".nuget\packages\microsoft.trusted.signing.client"
+    if (Test-Path $nugetBase) {
+        $versions = Get-ChildItem -Path $nugetBase -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+        foreach ($ver in $versions) {
+            foreach ($archDir in $archOrder) {
+                $candidate = Join-Path $ver.FullName "bin\$archDir\Azure.CodeSigning.Dlib.dll"
+                if (Test-Path $candidate) {
+                    return (Resolve-Path $candidate).Path
+                }
+            }
+        }
+    }
+
     return $null
 }
 
@@ -273,11 +369,16 @@ function Resolve-Publisher {
         [string]$ExplicitPublisher,
         [string]$Thumbprint,
         [string]$PfxFile,
-        [string]$PfxPassword
+        [string]$PfxPassword,
+        [bool]$ArtifactSigning
     )
 
     if ($ExplicitPublisher) {
         return $ExplicitPublisher
+    }
+
+    if ($ArtifactSigning) {
+        return $DefaultArtifactSigningPublisher
     }
 
     if ($Thumbprint) {
@@ -315,11 +416,18 @@ function Invoke-SignFile {
         [string]$Thumbprint,
         [string]$PfxFile,
         [string]$PfxPassword,
+        [string]$MetadataPath,
+        [string]$DlibPath,
         [string]$TsUrl
     )
 
-    $signArgs = @("sign", "/fd", "SHA256")
-    if ($Thumbprint) {
+    $signArgs = @("sign", "/v", "/fd", "SHA256")
+    if ($TsUrl) {
+        $signArgs += @("/tr", $TsUrl, "/td", "SHA256")
+    }
+    if ($MetadataPath) {
+        $signArgs += @("/dlib", $DlibPath, "/dmdf", $MetadataPath)
+    } elseif ($Thumbprint) {
         $signArgs += @("/sha1", ($Thumbprint -replace '\s+', ''))
     } elseif ($PfxFile) {
         $signArgs += @("/f", (Resolve-Path $PfxFile).Path)
@@ -327,15 +435,36 @@ function Invoke-SignFile {
             $signArgs += @("/p", $PfxPassword)
         }
     }
-    if ($TsUrl) {
-        $signArgs += @("/tr", $TsUrl, "/td", "SHA256")
-    }
     $signArgs += $FilePath
 
     Write-Host "Signing $(Split-Path -Leaf $FilePath)..."
     & $SignToolPath @signArgs
     if ($LASTEXITCODE -ne 0) {
         throw "signtool.exe failed on $FilePath (exit code $LASTEXITCODE)."
+    }
+}
+
+function Assert-SignedFile {
+    param(
+        [string]$SignToolPath,
+        [string]$FilePath,
+        [string]$ExpectedPublisher,
+        [bool]$RequireTimestamp = $true
+    )
+
+    Write-Host "Verifying signature on $(Split-Path -Leaf $FilePath)..."
+    $output = (& $SignToolPath verify /pa /v $FilePath 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) {
+        throw "signtool verify /pa /v failed on ${FilePath}:`n$output"
+    }
+    if ($RequireTimestamp -and $output -notmatch 'The signature is timestamped:|Timestamp:') {
+        throw "Signed file $FilePath is missing a verified RFC 3161 timestamp:`n$output"
+    }
+    if ($ExpectedPublisher -match '(?:^|,\s*)CN=([^,]+)') {
+        $expectedCn = $Matches[1].Trim()
+        if ($expectedCn -and $output -notmatch [regex]::Escape($expectedCn)) {
+            throw "Signed file $FilePath does not show expected signer '$expectedCn':`n$output"
+        }
     }
 }
 
@@ -432,21 +561,55 @@ if (-not $PortableOnly) {
 }
 
 $SignTool = $null
+$SignToolArch = ""
 $PfxPassword = ""
+$ResolvedMetadataPath = ""
+$ResolvedDlibPath = ""
+$DlibArch = ""
+$SigningSummary = "unsigned (sideload/dev)"
 if ($ShouldSign) {
-    $SignTool = Find-WindowsSdkTool "signtool.exe"
-    if (-not $SignTool) {
-        throw "signtool.exe not found. Install the Windows 10/11 SDK."
-    }
-    if ($PfxPasswordEnv) {
-        $PfxPassword = [Environment]::GetEnvironmentVariable($PfxPasswordEnv)
-        if (-not $PfxPassword) {
-            throw "Environment variable '$PfxPasswordEnv' is empty or not set."
+    if ($UseArtifactSigning) {
+        if (-not (Test-Path $ArtifactSigningMetadata)) {
+            throw "Artifact Signing metadata file not found: $ArtifactSigningMetadata"
         }
+        $ResolvedMetadataPath = (Resolve-Path $ArtifactSigningMetadata).Path
+        $metaObj = Get-Content -Path $ResolvedMetadataPath -Raw | ConvertFrom-Json
+        foreach ($prop in @("Endpoint", "CodeSigningAccountName", "CertificateProfileName")) {
+            if (-not $metaObj.PSObject.Properties[$prop] -or -not ([string]$metaObj.$prop).Trim()) {
+                throw "Artifact Signing metadata '$ResolvedMetadataPath' is missing required field '$prop'."
+            }
+        }
+        $ResolvedDlibPath = Find-ArtifactSigningDlib -ExplicitPath $ArtifactSigningDlib
+        if (-not $ResolvedDlibPath) {
+            throw "Azure.CodeSigning.Dlib.dll not found. Install 'winget install -e --id Microsoft.Azure.ArtifactSigningClientTools' or pass -ArtifactSigningDlib <path>."
+        }
+        $DlibArch = Get-PeArchitecture -FilePath $ResolvedDlibPath
+        $SignTool = Find-WindowsSdkTool -ToolName "signtool.exe" -PreferredArch $DlibArch
+        if (-not $SignTool) {
+            throw "signtool.exe ($DlibArch) not found to match $ResolvedDlibPath. Install the Windows 10/11 SDK."
+        }
+        $SignToolArch = Get-PeArchitecture -FilePath $SignTool
+        if ($SignToolArch -ne $DlibArch) {
+            throw "signtool.exe ($SignToolArch) does not match Azure.CodeSigning.Dlib.dll ($DlibArch)."
+        }
+        $SigningSummary = "Azure Artifact Signing ($($metaObj.CodeSigningAccountName)/$($metaObj.CertificateProfileName) via $($metaObj.Endpoint))"
+    } else {
+        $SignTool = Find-WindowsSdkTool "signtool.exe"
+        if (-not $SignTool) {
+            throw "signtool.exe not found. Install the Windows 10/11 SDK."
+        }
+        $SignToolArch = Get-PeArchitecture -FilePath $SignTool
+        if ($PfxPasswordEnv) {
+            $PfxPassword = [Environment]::GetEnvironmentVariable($PfxPasswordEnv)
+            if (-not $PfxPassword) {
+                throw "Environment variable '$PfxPasswordEnv' is empty or not set."
+            }
+        }
+        $SigningSummary = if ($CertThumbprint) { "certificate store ($CertThumbprint)" } else { "PFX ($PfxPath)" }
     }
 }
 
-$ResolvedPublisher = Resolve-Publisher -ExplicitPublisher $Publisher -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword
+$ResolvedPublisher = Resolve-Publisher -ExplicitPublisher $Publisher -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -ArtifactSigning $UseArtifactSigning
 $XmlPublisher = [System.Security.SecurityElement]::Escape($ResolvedPublisher)
 $XmlFeedBaseUrl = [System.Security.SecurityElement]::Escape($FeedBaseUrl)
 
@@ -521,7 +684,15 @@ Write-Host "  Version:   $MsixVersion (tag v$TagVersion)"
 Write-Host "  Arch:      $($ArchList -join ', ')"
 Write-Host "  Feed URL:  $FeedBaseUrl"
 Write-Host "  Publisher: $ResolvedPublisher"
-Write-Host "  Signing:   $(if ($ShouldSign) { 'enabled' } else { 'unsigned (sideload/dev)' })"
+Write-Host "  Signing:   $SigningSummary"
+if ($ShouldSign) {
+    Write-Host "  SignTool:  $SignTool ($SignToolArch)"
+    Write-Host "  Timestamp: $TimestampUrl"
+    if ($UseArtifactSigning) {
+        Write-Host "  Metadata:  $ResolvedMetadataPath"
+        Write-Host "  Dlib:      $ResolvedDlibPath ($DlibArch)"
+    }
+}
 Write-Host "  Publish:   $(if ($Public) { if ($PortableOnly) { 'public portable ZIPs (jolta.app R2 + GitHub)' } else { 'public (jolta.app R2 + GitHub)' } } else { 'local only' })"
 if ($MakeAppx) {
     Write-Host "  MakeAppx:  $MakeAppx"
@@ -712,9 +883,10 @@ try {
                     ForEach-Object { $signTargets.Add($_.FullName) }
                 foreach ($targetFile in $signTargets) {
                     if (Test-Path $targetFile) {
-                        Invoke-SignFile -SignToolPath $SignTool -FilePath $targetFile -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -TsUrl $TimestampUrl
+                        Invoke-SignFile -SignToolPath $SignTool -FilePath $targetFile -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -MetadataPath $ResolvedMetadataPath -DlibPath $ResolvedDlibPath -TsUrl $TimestampUrl
                     }
                 }
+                Assert-SignedFile -SignToolPath $SignTool -FilePath (Join-Path $stageDir "Jolta.exe") -ExpectedPublisher $ResolvedPublisher -RequireTimestamp ([bool]$TimestampUrl)
             }
 
             # Create portable ZIP before writing MSIX-only AppxManifest.xml.
@@ -788,7 +960,8 @@ try {
                 }
 
                 if ($ShouldSign) {
-                    Invoke-SignFile -SignToolPath $SignTool -FilePath $msixPath -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -TsUrl $TimestampUrl
+                    Invoke-SignFile -SignToolPath $SignTool -FilePath $msixPath -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -MetadataPath $ResolvedMetadataPath -DlibPath $ResolvedDlibPath -TsUrl $TimestampUrl
+                    Assert-SignedFile -SignToolPath $SignTool -FilePath $msixPath -ExpectedPublisher $ResolvedPublisher -RequireTimestamp ([bool]$TimestampUrl)
                 }
                 $ProducedFiles.Add($msixPath)
 

@@ -1,0 +1,234 @@
+name: Release Windows
+
+# Never trigger on pull_request or pull_request_target: this job runs on a
+# self-hosted Windows machine and authenticates to Azure Artifact Signing.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without leading v (defaults to tag name or Cargo.toml)"
+        required: false
+        default: ""
+      arch:
+        description: "Target architecture"
+        required: false
+        type: choice
+        default: "both"
+        options:
+          - both
+          - arm64
+          - x64
+      skip_core:
+        description: "Reuse prebuilt Rust core binaries on the runner"
+        required: false
+        type: boolean
+        default: false
+      publish_github_release:
+        description: "Attach signed Windows assets to the GitHub release for this tag"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-sign:
+    runs-on: [self-hosted, windows]
+    environment: windows-production-signing
+    permissions:
+      id-token: write
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Log in to Azure (OIDC)
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build, package, and sign Windows release
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_ARCH: ${{ inputs.arch }}
+          INPUT_SKIP_CORE: ${{ inputs.skip_core }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $arch = if ($env:INPUT_ARCH) { $env:INPUT_ARCH.Trim() } else { "both" }
+          if ($arch -notin @("both", "arm64", "x64")) {
+              throw "Invalid arch '$arch'."
+          }
+
+          $version = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.Trim() } elseif ($env:REF_TYPE -eq "tag") { $env:REF_NAME.Trim() } else { "" }
+          $version = $version -replace '^v', ''
+          if ($version -and $version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') {
+              throw "Invalid version '$version'. Expected 2 to 4 numeric components (for example, 0.7.16)."
+          }
+
+          $releaseArgs = @{
+              Arch                    = $arch
+              ArtifactSigningMetadata = "windows/artifact-signing-metadata.json"
+              Publisher               = "CN=Layer7, O=Layer7, L=Zedelgem, S=West-Vlaanderen, C=BE"
+              OutputDir               = "dist/windows"
+          }
+          if ($version) {
+              $releaseArgs.Version = $version
+          }
+          if ($env:INPUT_SKIP_CORE -eq "true") {
+              $releaseArgs.SkipCore = $true
+          }
+
+          & .\scripts\release.ps1 @releaseArgs
+          if ($LASTEXITCODE -ne 0) {
+              throw "scripts/release.ps1 failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Verify Authenticode signatures and MSIX publisher
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+          $expectedPublisher = "CN=Layer7, O=Layer7, L=Zedelgem, S=West-Vlaanderen, C=BE"
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
+              Where-Object { $_.Directory.Name -in @("arm64", "x64") } |
+              Sort-Object { [Version]($_.Directory.Parent.Name) }, { $_.Directory.Name } -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+              throw "signtool.exe not found under Windows Kits."
+          }
+
+          function Verify-Signature([string]$Path) {
+              Write-Host "=== signtool verify /pa /v $(Split-Path -Leaf $Path) ==="
+              $out = (& $signtool verify /pa /v $Path 2>&1 | Out-String)
+              Write-Host $out
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Signature verification failed for $Path."
+              }
+              if ($out -notmatch 'Layer7') {
+                  throw "Expected signer 'Layer7' not found in signature for $Path."
+              }
+              if ($out -notmatch 'The signature is timestamped:|Timestamp:') {
+                  throw "Verified timestamp missing for $Path."
+              }
+          }
+
+          $msixFiles = @(Get-ChildItem -Path "dist\windows" -Filter "Jolta-*.msix" -File)
+          if ($msixFiles.Count -eq 0) {
+              throw "No MSIX files produced in dist\windows."
+          }
+          foreach ($msix in $msixFiles) {
+              Verify-Signature $msix.FullName
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
+              try {
+                  $entry = $zip.GetEntry("AppxManifest.xml")
+                  if (-not $entry) { throw "AppxManifest.xml missing from $($msix.Name)." }
+                  $reader = New-Object System.IO.StreamReader($entry.Open())
+                  try {
+                      $xml = $reader.ReadToEnd()
+                      if ($xml -notmatch [regex]::Escape("Publisher=`"$expectedPublisher`"")) {
+                          throw "Publisher mismatch in $($msix.Name) AppxManifest.xml."
+                      }
+                  } finally {
+                      $reader.Dispose()
+                  }
+              } finally {
+                  $zip.Dispose()
+              }
+          }
+
+          $zipFiles = @(Get-ChildItem -Path "dist\windows" -Filter "Jolta-*-portable.zip" -File)
+          if ($zipFiles.Count -eq 0) {
+              throw "No portable ZIP files produced in dist\windows."
+          }
+          foreach ($archive in $zipFiles) {
+              $tmp = Join-Path $env:TEMP ("jolta-verify-exe-{0}" -f [guid]::NewGuid().ToString("N"))
+              New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+              try {
+                  $z = [System.IO.Compression.ZipFile]::OpenRead($archive.FullName)
+                  try {
+                      $exeEntry = $z.GetEntry("Jolta.exe")
+                      if (-not $exeEntry) { throw "Jolta.exe missing from $($archive.Name)." }
+                      $exePath = Join-Path $tmp "Jolta.exe"
+                      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($exeEntry, $exePath, $true)
+                  } finally {
+                      $z.Dispose()
+                  }
+                  Verify-Signature $exePath
+              } finally {
+                  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+              }
+          }
+
+      - name: Upload signed Windows build artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jolta-windows-signed-${{ github.ref_name }}
+          path: dist/windows/*
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Attach signed assets to GitHub release
+        if: ${{ github.ref_type == 'tag' || inputs.publish_github_release == true }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $tag = if ($env:REF_TYPE -eq "tag") {
+              $env:REF_NAME.Trim()
+          } elseif ($env:INPUT_VERSION) {
+              "v" + ($env:INPUT_VERSION.Trim() -replace '^v', '')
+          } else {
+              throw "Cannot publish to a GitHub release without a tag or version input."
+          }
+
+          Copy-Item -Force "dist\windows\SHA256SUMS.txt" "dist\windows\SHA256SUMS-windows.txt"
+          $assets = @(
+              Get-ChildItem -Path "dist\windows" -File |
+                  Where-Object { $_.Name -like "Jolta-*.msix" -or $_.Name -like "Jolta-*.appinstaller" -or $_.Name -like "Jolta-*-portable.zip" -or $_.Name -eq "SHA256SUMS-windows.txt" } |
+                  Select-Object -ExpandProperty FullName
+          )
+          if ($assets.Count -eq 0) {
+              throw "No release assets found in dist\windows."
+          }
+
+          & gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+              & gh release upload $tag @assets --clobber
+              if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $tag." }
+          } else {
+              $title = "Jolta " + ($tag -replace '^v', '')
+              & gh release create $tag @assets --title $title --generate-notes --verify-tag
+              if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag." }
+          }
+
+      - name: Log out of Azure CLI
+        if: always()
+        shell: pwsh
+        run: |
+          az logout 2>$null | Out-Null
+          exit 0
