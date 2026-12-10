@@ -27,6 +27,8 @@ A sign-in made by the released app opens without a prompt only in a binary signe
 
 Release builds are Apple silicon only; `JOLTA_INTEL=1` in front of `scripts/build-core.sh --release` or `scripts/release.sh` builds the universal app. Debug builds don't run Sparkle.
 
+Pushing a tag `v<version>` on a commit on `main` releases both apps: `.github/workflows/release-macos.yml` runs `scripts/release.sh <version> --public` on a self-hosted Mac that holds the signing keys and keeps the Rust and Xcode builds between runs, and `release-windows.yml` builds Windows. Running the macOS workflow by hand makes a test build for the private feed. A local `scripts/release.sh <version> --public` still works; it pushes the tag itself, the Windows job builds, and the macOS job sees the version is already public and stops.
+
 Rust toolchain and dependency versions are pinned in `rust-toolchain.toml` and the workspace `Cargo.toml`. UniFFI is pinned to `=0.31.2`; don't bump it without checking `uniffi-bindgen-cs` support.
 
 ## Test
