@@ -1,4 +1,5 @@
 using JoltaFFI;
+using Microsoft.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -164,14 +165,16 @@ public sealed partial class ComposeView : UserControl
     }
 
     /// <summary>
-    /// Reserves right padding on <see cref="HeaderBar"/> so header controls stay clear of
-    /// Windows min/max/close caption buttons when the compose pane sits at the top-right edge.
+    /// Reserves left/right padding on <see cref="HeaderBar"/> so header controls stay clear of
+    /// the top-left mode switcher (single-column mode) and Windows min/max/close caption buttons.
     /// </summary>
-    public void SetCaptionInset(double rightInset)
+    public void SetCaptionInset(double rightInset, double leftInset = 28)
     {
         _captionRightInset = Math.Max(16, rightInset);
-        HeaderBar.Padding = new Thickness(28, 0, _captionRightInset, 0);
+        HeaderBar.Padding = new Thickness(Math.Max(20, leftInset), 0, _captionRightInset, 0);
     }
+
+    public FrameworkElement TitleBarPassthroughElement => SetAsideButton;
 
     private void WireRecipientChipInput(RecipientChipInput chipInput, Grid row)
     {
@@ -836,14 +839,14 @@ public sealed partial class ComposeView : UserControl
 
         SendButton.Background = t.AccentBrush;
         SendButton.Foreground = t.OnAccentBrush;
-        SendButton.Resources["ButtonBackground"] = t.AccentBrush;
-        SendButton.Resources["ButtonBackgroundPointerOver"] = t.AccentBrush;
-        SendButton.Resources["ButtonBackgroundPressed"] = t.AccentBrush;
-        SendButton.Resources["ButtonBackgroundDisabled"] = t.AccentBrush;
-        SendButton.Resources["ButtonForeground"] = t.OnAccentBrush;
-        SendButton.Resources["ButtonForegroundPointerOver"] = t.OnAccentBrush;
-        SendButton.Resources["ButtonForegroundPressed"] = t.OnAccentBrush;
-        SendButton.Resources["ButtonForegroundDisabled"] = t.OnAccentBrush;
+        SendButton.Resources["ButtonBackground"] = new SolidColorBrush(t.Accent);
+        SendButton.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(t.Accent);
+        SendButton.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(t.Accent);
+        SendButton.Resources["ButtonBackgroundDisabled"] = new SolidColorBrush(t.Accent);
+        SendButton.Resources["ButtonForeground"] = new SolidColorBrush(t.OnAccent);
+        SendButton.Resources["ButtonForegroundPointerOver"] = new SolidColorBrush(t.OnAccent);
+        SendButton.Resources["ButtonForegroundPressed"] = new SolidColorBrush(t.OnAccent);
+        SendButton.Resources["ButtonForegroundDisabled"] = new SolidColorBrush(t.OnAccent);
         SendButtonLabel.Foreground = t.OnAccentBrush;
         SendButtonKeycap.Background = new SolidColorBrush(Color.FromArgb(0x2E, t.OnAccent.R, t.OnAccent.G, t.OnAccent.B));
         SendButtonShortcut.Foreground = t.OnAccentBrush;
@@ -890,15 +893,15 @@ public sealed partial class ComposeView : UserControl
         box.Background = t.TransparentBrush;
         box.Foreground = t.TextBrush;
         box.PlaceholderForeground = t.Text3Brush;
-        box.Resources["TextControlBackground"] = t.TransparentBrush;
-        box.Resources["TextControlBackgroundPointerOver"] = t.TransparentBrush;
-        box.Resources["TextControlBackgroundFocused"] = t.TransparentBrush;
-        box.Resources["TextControlBorderBrush"] = t.TransparentBrush;
-        box.Resources["TextControlBorderBrushPointerOver"] = t.TransparentBrush;
-        box.Resources["TextControlBorderBrushFocused"] = t.TransparentBrush;
-        box.Resources["TextControlForeground"] = t.TextBrush;
-        box.Resources["TextControlForegroundPointerOver"] = t.TextBrush;
-        box.Resources["TextControlForegroundFocused"] = t.TextBrush;
+        box.Resources["TextControlBackground"] = new SolidColorBrush(Colors.Transparent);
+        box.Resources["TextControlBackgroundPointerOver"] = new SolidColorBrush(Colors.Transparent);
+        box.Resources["TextControlBackgroundFocused"] = new SolidColorBrush(Colors.Transparent);
+        box.Resources["TextControlBorderBrush"] = new SolidColorBrush(Colors.Transparent);
+        box.Resources["TextControlBorderBrushPointerOver"] = new SolidColorBrush(Colors.Transparent);
+        box.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(Colors.Transparent);
+        box.Resources["TextControlForeground"] = new SolidColorBrush(t.Text);
+        box.Resources["TextControlForegroundPointerOver"] = new SolidColorBrush(t.Text);
+        box.Resources["TextControlForegroundFocused"] = new SolidColorBrush(t.Text);
     }
 
     private static void StyleBorderlessRichEditBox(RichEditBox box, GraphiteTheme t)
@@ -908,33 +911,33 @@ public sealed partial class ComposeView : UserControl
         box.Foreground = t.TextBrush;
         box.SelectionHighlightColor = t.AccentBrush;
         box.SelectionHighlightColorWhenNotFocused = t.FocusFillBrush;
-        box.Resources["TextControlBackground"] = t.ReaderBrush;
-        box.Resources["TextControlBackgroundPointerOver"] = t.ReaderBrush;
-        box.Resources["TextControlBackgroundFocused"] = t.ReaderBrush;
-        box.Resources["TextControlBorderBrush"] = t.TransparentBrush;
-        box.Resources["TextControlBorderBrushPointerOver"] = t.TransparentBrush;
-        box.Resources["TextControlBorderBrushFocused"] = t.TransparentBrush;
-        box.Resources["TextControlForeground"] = t.TextBrush;
-        box.Resources["TextControlForegroundPointerOver"] = t.TextBrush;
-        box.Resources["TextControlForegroundFocused"] = t.TextBrush;
-        box.Resources["TextControlPlaceholderForeground"] = t.Text3Brush;
-        box.Resources["TextControlPlaceholderForegroundPointerOver"] = t.Text3Brush;
-        box.Resources["TextControlPlaceholderForegroundFocused"] = t.Text3Brush;
+        box.Resources["TextControlBackground"] = new SolidColorBrush(t.Reader);
+        box.Resources["TextControlBackgroundPointerOver"] = new SolidColorBrush(t.Reader);
+        box.Resources["TextControlBackgroundFocused"] = new SolidColorBrush(t.Reader);
+        box.Resources["TextControlBorderBrush"] = new SolidColorBrush(Colors.Transparent);
+        box.Resources["TextControlBorderBrushPointerOver"] = new SolidColorBrush(Colors.Transparent);
+        box.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(Colors.Transparent);
+        box.Resources["TextControlForeground"] = new SolidColorBrush(t.Text);
+        box.Resources["TextControlForegroundPointerOver"] = new SolidColorBrush(t.Text);
+        box.Resources["TextControlForegroundFocused"] = new SolidColorBrush(t.Text);
+        box.Resources["TextControlPlaceholderForeground"] = new SolidColorBrush(t.Text3);
+        box.Resources["TextControlPlaceholderForegroundPointerOver"] = new SolidColorBrush(t.Text3);
+        box.Resources["TextControlPlaceholderForegroundFocused"] = new SolidColorBrush(t.Text3);
     }
 
     private static void StyleQuietButton(Button btn, GraphiteTheme t, SolidColorBrush foreground)
     {
         btn.Background = t.TransparentBrush;
         btn.Foreground = foreground;
-        btn.Resources["ButtonBackground"] = t.TransparentBrush;
-        btn.Resources["ButtonBackgroundPointerOver"] = t.HoverFillBrush;
-        btn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
-        btn.Resources["ButtonBorderBrush"] = t.TransparentBrush;
-        btn.Resources["ButtonBorderBrushPointerOver"] = t.TransparentBrush;
-        btn.Resources["ButtonBorderBrushPressed"] = t.TransparentBrush;
-        btn.Resources["ButtonForeground"] = foreground;
-        btn.Resources["ButtonForegroundPointerOver"] = t.TextBrush;
-        btn.Resources["ButtonForegroundPressed"] = t.TextBrush;
+        btn.Resources["ButtonBackground"] = new SolidColorBrush(Colors.Transparent);
+        btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(t.HoverFill);
+        btn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(t.FocusFill);
+        btn.Resources["ButtonBorderBrush"] = new SolidColorBrush(Colors.Transparent);
+        btn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(Colors.Transparent);
+        btn.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(Colors.Transparent);
+        btn.Resources["ButtonForeground"] = new SolidColorBrush(foreground.Color);
+        btn.Resources["ButtonForegroundPointerOver"] = new SolidColorBrush(t.Text);
+        btn.Resources["ButtonForegroundPressed"] = new SolidColorBrush(t.Text);
     }
 
     private static void StyleSecondaryButton(Button btn, GraphiteTheme t)
@@ -942,15 +945,15 @@ public sealed partial class ComposeView : UserControl
         btn.Background = t.RaiseBrush;
         btn.BorderBrush = t.LineBrush;
         btn.Foreground = t.Text2Brush;
-        btn.Resources["ButtonBackground"] = t.RaiseBrush;
-        btn.Resources["ButtonBackgroundPointerOver"] = t.HoverFillBrush;
-        btn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
-        btn.Resources["ButtonBorderBrush"] = t.LineBrush;
-        btn.Resources["ButtonBorderBrushPointerOver"] = t.LineBrush;
-        btn.Resources["ButtonBorderBrushPressed"] = t.LineBrush;
-        btn.Resources["ButtonForeground"] = t.Text2Brush;
-        btn.Resources["ButtonForegroundPointerOver"] = t.TextBrush;
-        btn.Resources["ButtonForegroundPressed"] = t.TextBrush;
+        btn.Resources["ButtonBackground"] = new SolidColorBrush(t.Raise);
+        btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(t.HoverFill);
+        btn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(t.FocusFill);
+        btn.Resources["ButtonBorderBrush"] = new SolidColorBrush(t.Line);
+        btn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(t.Line);
+        btn.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(t.Line);
+        btn.Resources["ButtonForeground"] = new SolidColorBrush(t.Text2);
+        btn.Resources["ButtonForegroundPointerOver"] = new SolidColorBrush(t.Text);
+        btn.Resources["ButtonForegroundPressed"] = new SolidColorBrush(t.Text);
     }
 
     private static void StyleAiPrimaryButton(Button btn, GraphiteTheme t)
@@ -958,12 +961,12 @@ public sealed partial class ComposeView : UserControl
         btn.Background = t.TextBrush;
         btn.BorderBrush = t.TextBrush;
         btn.Foreground = t.BgBrush;
-        btn.Resources["ButtonBackground"] = t.TextBrush;
-        btn.Resources["ButtonBackgroundPointerOver"] = t.TextBrush;
-        btn.Resources["ButtonBackgroundPressed"] = t.TextBrush;
-        btn.Resources["ButtonForeground"] = t.BgBrush;
-        btn.Resources["ButtonForegroundPointerOver"] = t.BgBrush;
-        btn.Resources["ButtonForegroundPressed"] = t.BgBrush;
+        btn.Resources["ButtonBackground"] = new SolidColorBrush(t.Text);
+        btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(t.Text);
+        btn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(t.Text);
+        btn.Resources["ButtonForeground"] = new SolidColorBrush(t.Bg);
+        btn.Resources["ButtonForegroundPointerOver"] = new SolidColorBrush(t.Bg);
+        btn.Resources["ButtonForegroundPressed"] = new SolidColorBrush(t.Bg);
     }
 
     private void ApplyRemindButtonTheme(GraphiteTheme t)
@@ -1432,9 +1435,9 @@ public sealed partial class ComposeView : UserControl
     {
         btn.Background = active ? t.FocusFillBrush : t.TransparentBrush;
         btn.Foreground = active ? t.TextBrush : t.Text2Brush;
-        btn.Resources["ButtonBackground"] = active ? t.FocusFillBrush : t.TransparentBrush;
-        btn.Resources["ButtonBackgroundPointerOver"] = active ? t.FocusFillBrush : t.HoverFillBrush;
-        btn.Resources["ButtonForeground"] = active ? t.TextBrush : t.Text2Brush;
+        btn.Resources["ButtonBackground"] = new SolidColorBrush(active ? t.FocusFill : Colors.Transparent);
+        btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(active ? t.FocusFill : t.HoverFill);
+        btn.Resources["ButtonForeground"] = new SolidColorBrush(active ? t.Text : t.Text2);
     }
 
     private void PopulateFontMenuItems(IList<MenuFlyoutItemBase> items, TextFont? activeFont)

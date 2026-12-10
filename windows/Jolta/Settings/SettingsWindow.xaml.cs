@@ -620,17 +620,17 @@ public sealed partial class SettingsWindow : Window
 
         // Style borderless search input inside rounded SearchBoxBorder
         SidebarSearchBox.Foreground = t.TextBrush;
-        SidebarSearchBox.Resources["TextControlForeground"] = t.TextBrush;
-        SidebarSearchBox.Resources["TextControlForegroundFocused"] = t.TextBrush;
-        SidebarSearchBox.Resources["TextControlPlaceholderForeground"] = t.Text3Brush;
-        SidebarSearchBox.Resources["TextControlPlaceholderForegroundFocused"] = t.Text3Brush;
-        SidebarSearchBox.Resources["TextControlPlaceholderForegroundPointerOver"] = t.Text3Brush;
-        SidebarSearchBox.Resources["TextControlBackground"] = t.TransparentBrush;
-        SidebarSearchBox.Resources["TextControlBackgroundPointerOver"] = t.TransparentBrush;
-        SidebarSearchBox.Resources["TextControlBackgroundFocused"] = t.TransparentBrush;
-        SidebarSearchBox.Resources["TextControlBorderBrush"] = t.TransparentBrush;
-        SidebarSearchBox.Resources["TextControlBorderBrushPointerOver"] = t.TransparentBrush;
-        SidebarSearchBox.Resources["TextControlBorderBrushFocused"] = t.TransparentBrush;
+        SidebarSearchBox.Resources["TextControlForeground"] = new SolidColorBrush(t.Text);
+        SidebarSearchBox.Resources["TextControlForegroundFocused"] = new SolidColorBrush(t.Text);
+        SidebarSearchBox.Resources["TextControlPlaceholderForeground"] = new SolidColorBrush(t.Text3);
+        SidebarSearchBox.Resources["TextControlPlaceholderForegroundFocused"] = new SolidColorBrush(t.Text3);
+        SidebarSearchBox.Resources["TextControlPlaceholderForegroundPointerOver"] = new SolidColorBrush(t.Text3);
+        SidebarSearchBox.Resources["TextControlBackground"] = new SolidColorBrush(Colors.Transparent);
+        SidebarSearchBox.Resources["TextControlBackgroundPointerOver"] = new SolidColorBrush(Colors.Transparent);
+        SidebarSearchBox.Resources["TextControlBackgroundFocused"] = new SolidColorBrush(Colors.Transparent);
+        SidebarSearchBox.Resources["TextControlBorderBrush"] = new SolidColorBrush(Colors.Transparent);
+        SidebarSearchBox.Resources["TextControlBorderBrushPointerOver"] = new SolidColorBrush(Colors.Transparent);
+        SidebarSearchBox.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(Colors.Transparent);
 
         SearchKeyCap.Background = t.KbdBrush;
         SearchKeyCap.BorderBrush = t.LineBrush;
@@ -808,10 +808,10 @@ public sealed partial class SettingsWindow : Window
             IsTabStop = false,
         };
 
-        rowBtn.Resources["ButtonBackgroundPointerOver"] = selected ? t.FocusFillBrush : t.HoverFillBrush;
-        rowBtn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
-        rowBtn.Resources["ButtonBorderBrushPointerOver"] = t.TransparentBrush;
-        rowBtn.Resources["ButtonBorderBrushPressed"] = t.TransparentBrush;
+        rowBtn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(selected ? t.FocusFill : t.HoverFill);
+        rowBtn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(t.FocusFill);
+        rowBtn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(Colors.Transparent);
+        rowBtn.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(Colors.Transparent);
 
         ToolTipService.SetToolTip(rowBtn, title);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(rowBtn, title);
@@ -881,10 +881,10 @@ public sealed partial class SettingsWindow : Window
             IsTabStop = false,
         };
 
-        btn.Resources["ButtonBackgroundPointerOver"] = t.HoverFillBrush;
-        btn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
-        btn.Resources["ButtonBorderBrushPointerOver"] = t.TransparentBrush;
-        btn.Resources["ButtonBorderBrushPressed"] = t.TransparentBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(t.HoverFill);
+        btn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(t.FocusFill);
+        btn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(Colors.Transparent);
+        btn.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(Colors.Transparent);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(btn, "Add Account");
         return btn;
     }
@@ -1205,8 +1205,8 @@ public sealed partial class SettingsWindow : Window
             BorderThickness = new Thickness(selected ? 1.5 : 1),
             CornerRadius = new CornerRadius(8),
         };
-        btn.Resources["ButtonBackgroundPointerOver"] = selected ? t.FocusFillBrush : t.HoverFillBrush;
-        btn.Resources["ButtonBorderBrushPointerOver"] = selected ? t.Text3Brush : t.LineBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(selected ? t.FocusFill : t.HoverFill);
+        btn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(selected ? t.Text3 : t.Line);
         btn.Click += (_, _) => onClick();
         return btn;
     }
@@ -1267,7 +1267,7 @@ public sealed partial class SettingsWindow : Window
             Foreground = t.TextBrush,
             CornerRadius = new CornerRadius(6),
         };
-        combo.Resources["ComboBoxBorderBrushFocused"] = t.AccentBrush;
+        combo.Resources["ComboBoxBorderBrushFocused"] = new SolidColorBrush(t.Accent);
 
         int selectedIdx = 0;
         for (int i = 0; i < options.Count; i++)
@@ -1300,9 +1300,9 @@ public sealed partial class SettingsWindow : Window
             OffContent = "",
             MinWidth = 0,
         };
-        sw.Resources["ToggleSwitchFillOn"] = t.AccentBrush;
-        sw.Resources["ToggleSwitchFillOnPointerOver"] = t.AccentBrush;
-        sw.Resources["ToggleSwitchFillOnPressed"] = t.AccentBrush;
+        sw.Resources["ToggleSwitchFillOn"] = new SolidColorBrush(t.Accent);
+        sw.Resources["ToggleSwitchFillOnPointerOver"] = new SolidColorBrush(t.Accent);
+        sw.Resources["ToggleSwitchFillOnPressed"] = new SolidColorBrush(t.Accent);
         sw.Toggled += (_, _) => onToggled(sw.IsOn);
         return sw;
     }
@@ -1325,7 +1325,7 @@ public sealed partial class SettingsWindow : Window
         };
         if (width is { } w) box.Width = w;
         if (mono) box.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-        box.Resources["TextControlBorderBrushFocused"] = t.AccentBrush;
+        box.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(t.Accent);
         return box;
     }
 
@@ -1346,7 +1346,7 @@ public sealed partial class SettingsWindow : Window
             Foreground = t.TextBrush,
             CornerRadius = new CornerRadius(6),
         };
-        box.Resources["TextControlBorderBrushFocused"] = t.AccentBrush;
+        box.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(t.Accent);
         return box;
     }
 
@@ -1367,7 +1367,7 @@ public sealed partial class SettingsWindow : Window
             CornerRadius = new CornerRadius(6),
             FontFamily = new FontFamily("Cascadia Mono, Consolas"),
         };
-        box.Resources["TextControlBorderBrushFocused"] = t.AccentBrush;
+        box.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(t.Accent);
         return box;
     }
 

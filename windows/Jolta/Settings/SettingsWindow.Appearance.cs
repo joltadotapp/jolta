@@ -1,6 +1,7 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 
 namespace Jolta.Settings;
@@ -238,7 +239,7 @@ public sealed partial class SettingsWindow
                 BorderThickness = new Thickness(active ? 1.5 : 1),
                 CornerRadius = new CornerRadius(8),
             };
-            btn.Resources["ButtonBackgroundPointerOver"] = active ? t.FocusFillBrush : t.HoverFillBrush;
+            btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(active ? t.FocusFill : t.HoverFill);
             btn.Click += (_, _) => onPick(pRef);
 
             Grid.SetRow(btn, i / cols);

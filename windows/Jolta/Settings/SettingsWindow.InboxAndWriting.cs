@@ -462,7 +462,7 @@ public sealed partial class SettingsWindow
                     BorderThickness = new Thickness(0),
                     CornerRadius = new CornerRadius(0),
                 };
-                pickBtn.Resources["ButtonBackgroundPointerOver"] = selected ? t.FocusFillBrush : t.HoverFillBrush;
+                pickBtn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(selected ? t.FocusFill : t.HoverFill);
                 pickBtn.Click += (_, _) =>
                 {
                     SelectSnippet(sid);

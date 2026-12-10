@@ -328,15 +328,15 @@ public sealed partial class RecipientChipInput : UserControl
         EntryBox.Background = t.TransparentBrush;
         EntryBox.Foreground = t.TextBrush;
         EntryBox.PlaceholderForeground = t.Text3Brush;
-        EntryBox.Resources["TextControlBackground"] = t.TransparentBrush;
-        EntryBox.Resources["TextControlBackgroundPointerOver"] = t.TransparentBrush;
-        EntryBox.Resources["TextControlBackgroundFocused"] = t.TransparentBrush;
-        EntryBox.Resources["TextControlBorderBrush"] = t.TransparentBrush;
-        EntryBox.Resources["TextControlBorderBrushPointerOver"] = t.TransparentBrush;
-        EntryBox.Resources["TextControlBorderBrushFocused"] = t.TransparentBrush;
-        EntryBox.Resources["TextControlForeground"] = t.TextBrush;
-        EntryBox.Resources["TextControlForegroundPointerOver"] = t.TextBrush;
-        EntryBox.Resources["TextControlForegroundFocused"] = t.TextBrush;
+        EntryBox.Resources["TextControlBackground"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        EntryBox.Resources["TextControlBackgroundPointerOver"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        EntryBox.Resources["TextControlBackgroundFocused"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        EntryBox.Resources["TextControlBorderBrush"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        EntryBox.Resources["TextControlBorderBrushPointerOver"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        EntryBox.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        EntryBox.Resources["TextControlForeground"] = new SolidColorBrush(t.Text);
+        EntryBox.Resources["TextControlForegroundPointerOver"] = new SolidColorBrush(t.Text);
+        EntryBox.Resources["TextControlForegroundFocused"] = new SolidColorBrush(t.Text);
 
         SuggestionsBorder.Background = t.RaiseBrush;
         SuggestionsBorder.BorderBrush = t.LineBrush;

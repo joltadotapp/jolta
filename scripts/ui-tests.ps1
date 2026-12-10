@@ -585,8 +585,8 @@ function Test-SettingsPages {
             -Description 'General settings page with Default reply' `
             -TimeoutSec 8
 
-        # Assert all 6 navigation tabs exist.
-        foreach ($tab in @('General', 'Accounts', 'Calendar', 'Appearance', 'AI', 'Agents \(MCP\)')) {
+        # Assert grouped macOS-parity navigation tabs exist.
+        foreach ($tab in @('General', 'Appearance', 'Accounts', 'Calendar', 'Sections', 'VIPs', 'Snippets', 'AI', 'Agents', 'Activity', 'About')) {
             Assert-TreeMatches -State $genState -Pattern $tab -Description "Settings nav tab '$tab'"
         }
 
@@ -597,17 +597,19 @@ function Test-SettingsPages {
         # Switch to Calendar tab and verify Calendar settings load.
         [void](Click-TreeElement -WindowId $settingsHwnd `
             -Pattern '"Calendar"' `
+            -RequireRole 'Button' `
             -Description 'Calendar settings nav tab' `
             -State $genState)
 
         $calSettingsState = Wait-TreeCondition -WindowId $settingsHwnd `
-            -Pattern 'Accounts & Calendars|On this PC only|Default event duration|Default calendar' `
+            -Pattern 'Accounts|On this PC only|Default length|Default calendar' `
             -Description 'Calendar settings content' `
             -TimeoutSec 8
 
         # Switch to AI tab and verify On this PC / Gemma 4 models section loads cleanly.
         [void](Click-TreeElement -WindowId $settingsHwnd `
             -Pattern '"AI"' `
+            -RequireRole 'Button' `
             -Description 'AI settings nav tab' `
             -State $calSettingsState)
 

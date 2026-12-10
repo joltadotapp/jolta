@@ -461,6 +461,10 @@ public sealed partial class MainWindow : Window
                     TryAddPassthrough(rects, ReaderToolbarActionsPanel, scale);
                     TryAddPassthrough(rects, ReaderToolbarUtilitiesPanel, scale);
                 }
+                else if (ComposeControl.Visibility == Visibility.Visible)
+                {
+                    TryAddPassthrough(rects, ComposeControl.TitleBarPassthroughElement, scale);
+                }
             }
         }
 
@@ -695,14 +699,19 @@ public sealed partial class MainWindow : Window
             readerWidth = Math.Max(0, width - sideW - panelW - 5 - clampedList);
         }
 
-        // Align 44px column headers with ModeSwitcher (left) and Windows caption buttons (right 148px).
+        // Align 44px column headers with ModeSwitcher (left) and Windows caption buttons (right).
+        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+        if (scale <= 0) scale = 1.0;
+        double captionInset = Math.Max(148, (AppWindow.TitleBar.RightInset / scale) + 12);
+
         double listLeftPad = showSidebar ? 28 : 82;
-        double listRightPad = single && !showReaderInSingle ? 148 : 20;
+        double listRightPad = single && !showReaderInSingle ? captionInset : 20;
         ListHeaderGrid.Padding = new Thickness(listLeftPad, 0, listRightPad, 0);
 
         double readerLeftPad = single && showReaderInSingle ? 82 : 21;
-        double readerRightPad = showDayPanel ? 16 : 148;
+        double readerRightPad = showDayPanel ? 16 : captionInset;
         ReaderToolbarGrid.Padding = new Thickness(readerLeftPad, 0, readerRightPad, 0);
+        ComposeControl.SetCaptionInset(showDayPanel ? 18 : captionInset, single && showReaderInSingle ? 82 : 28);
 
         UpdateModeSwitcherPlacement(showSidebar);
         UpdateListHeaderAndFooterResponsiveness(listWidth > 0 ? listWidth : ListPaneGrid.ActualWidth);
@@ -1151,23 +1160,23 @@ public sealed partial class MainWindow : Window
         bool showReplyTitles;
         bool showPosition;
         bool showJK;
-        if (avail >= 740)
+        if (avail >= 810)
         {
             (showTriageTitles, showReplyTitles, showPosition, showJK) = (true, true, true, true);
         }
-        else if (avail >= 630)
+        else if (avail >= 700)
         {
             (showTriageTitles, showReplyTitles, showPosition, showJK) = (true, false, true, true);
         }
-        else if (avail >= 560)
+        else if (avail >= 635)
         {
             (showTriageTitles, showReplyTitles, showPosition, showJK) = (true, false, false, true);
         }
-        else if (avail >= 500)
+        else if (avail >= 575)
         {
             (showTriageTitles, showReplyTitles, showPosition, showJK) = (true, false, false, false);
         }
-        else if (avail >= 390)
+        else if (avail >= 450)
         {
             (showTriageTitles, showReplyTitles, showPosition, showJK) = (false, false, true, true);
         }
@@ -1397,12 +1406,12 @@ public sealed partial class MainWindow : Window
         btn.BorderBrush = t.TransparentBrush;
         btn.BorderThickness = new Thickness(0);
         btn.Foreground = active ? t.TextBrush : (muted ? t.Text3Brush : t.Text2Brush);
-        btn.Resources["ButtonBackgroundPointerOver"] = active ? t.FocusFillBrush : t.HoverFillBrush;
-        btn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
-        btn.Resources["ButtonForegroundPointerOver"] = t.TextBrush;
-        btn.Resources["ButtonForegroundPressed"] = t.TextBrush;
-        btn.Resources["ButtonBorderBrushPointerOver"] = t.TransparentBrush;
-        btn.Resources["ButtonBorderBrushPressed"] = t.TransparentBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(active ? t.FocusFill : t.HoverFill);
+        btn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(t.FocusFill);
+        btn.Resources["ButtonForegroundPointerOver"] = new SolidColorBrush(t.Text);
+        btn.Resources["ButtonForegroundPressed"] = new SolidColorBrush(t.Text);
+        btn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        btn.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
     }
 
     private static void StyleSecondaryButton(Button btn, GraphiteTheme t)
@@ -1410,12 +1419,12 @@ public sealed partial class MainWindow : Window
         btn.Background = t.KbdBrush;
         btn.BorderBrush = t.LineBrush;
         btn.Foreground = t.TextBrush;
-        btn.Resources["ButtonBackgroundPointerOver"] = t.FocusFillBrush;
-        btn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
-        btn.Resources["ButtonForegroundPointerOver"] = t.TextBrush;
-        btn.Resources["ButtonForegroundPressed"] = t.TextBrush;
-        btn.Resources["ButtonBorderBrushPointerOver"] = t.LineBrush;
-        btn.Resources["ButtonBorderBrushPressed"] = t.LineBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(t.FocusFill);
+        btn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(t.FocusFill);
+        btn.Resources["ButtonForegroundPointerOver"] = new SolidColorBrush(t.Text);
+        btn.Resources["ButtonForegroundPressed"] = new SolidColorBrush(t.Text);
+        btn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(t.Line);
+        btn.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(t.Line);
     }
 
     private void StyleModeButtons()
@@ -2141,10 +2150,10 @@ public sealed partial class MainWindow : Window
             Background = t.TransparentBrush,
             IsTabStop = false,
         };
-        btn.Resources["ButtonBackgroundPointerOver"] = t.TransparentBrush;
-        btn.Resources["ButtonBackgroundPressed"] = t.TransparentBrush;
-        btn.Resources["ButtonBorderBrushPointerOver"] = t.TransparentBrush;
-        btn.Resources["ButtonBorderBrushPressed"] = t.TransparentBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        btn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        btn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        btn.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
 
         if (!selected)
         {
@@ -3395,6 +3404,9 @@ public sealed partial class MainWindow : Window
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr GetModuleHandle(string? lpModuleName);
+
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern short GetAsyncKeyState(int vKey);
 
@@ -3402,7 +3414,8 @@ public sealed partial class MainWindow : Window
     {
         if (_keyboardHookHandle != IntPtr.Zero) return;
         _keyboardHookProc = OnLowLevelKeyboardProc;
-        _keyboardHookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, _keyboardHookProc, IntPtr.Zero, 0);
+        IntPtr hMod = GetModuleHandle(null);
+        _keyboardHookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, _keyboardHookProc, hMod, 0);
     }
 
     private void UninstallWebViewKeyboardHook()
