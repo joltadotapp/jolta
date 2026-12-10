@@ -79,6 +79,15 @@ mod engine {
     }
 
     pub fn run(rx: mpsc::Receiver<Value>, cancel: Arc<AtomicBool>) {
+        // On Windows, dynamic-backends builds load ggml-cpu-*.dll and optional ggml-vulkan.dll
+        // from next to jolta-ai.exe at runtime so CPU fallback works with zero GPU drivers
+        // while Vulkan-capable GPUs accelerate automatically.
+        #[cfg(target_os = "windows")]
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                llama_cpp_2::llama_backend::load_backends_from_path(dir);
+            }
+        }
         let Ok(mut backend) = LlamaBackend::init() else { return fail("llama.cpp could not start") };
         backend.void_logs();
         let mut loaded: Option<Loaded> = None;
@@ -95,7 +104,7 @@ mod engine {
                     let started = Instant::now();
                     // Lazy mode 2 reads Gemma 4's per-layer embeddings from disk
                     // row by row instead of loading 1.3 GB of them.
-                    let gpu_layers = if cfg!(all(target_os = "macos", target_arch = "aarch64")) { 999 } else { 0 };
+                    let gpu_layers = if backend.supports_gpu_offload() { 999 } else { 0 };
                     let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers).with_lazy_mode(2);
                     match LlamaModel::load_from_file(&backend, &path, &params) {
                         Ok(model) => {

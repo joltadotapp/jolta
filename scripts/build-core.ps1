@@ -1,13 +1,19 @@
-# Builds the Rust core as a DLL for Windows ARM64, generates the UniFFI C#
-# bindings, and copies changed files into windows/JoltaFFI (keeping dotnet
-# builds incremental). Also builds jolta.exe and jolta-mcp.exe.
+# Builds the Rust core as a DLL for Windows (ARM64 and/or x64), generates the
+# UniFFI C# bindings, and copies changed files into windows/JoltaFFI and
+# windows/Helpers/<arch> (keeping dotnet builds incremental).
 #
-#   scripts/build-core.ps1            debug build (aarch64-pc-windows-msvc)
-#   scripts/build-core.ps1 -Release   release build (aarch64-pc-windows-msvc)
+#   scripts/build-core.ps1                       debug ARM64 build
+#   scripts/build-core.ps1 -Release              release ARM64 build
+#   scripts/build-core.ps1 -Release -Arch x64    release x64 cross-compile
+#   scripts/build-core.ps1 -Release -Arch both   release ARM64 + x64 builds
+#   scripts/build-core.ps1 -Release -NoVulkan    CPU-only dynamic backends
 [CmdletBinding()]
 param(
     [switch]$Release,
-    [string]$Target = "aarch64-pc-windows-msvc"
+    [ValidateSet("arm64", "x64", "both")]
+    [string]$Arch = "arm64",
+    [string]$Target = "",
+    [switch]$NoVulkan
 )
 
 Set-StrictMode -Version Latest
@@ -19,8 +25,7 @@ $GeneratedDir = Join-Path $Pkg "Generated"
 $NativeDir = Join-Path $Pkg "native"
 $HelpersDir = Join-Path $Root "windows\Helpers"
 
-# Ensure LLVM clang/libclang (required by ring and llama-cpp-sys-2 bindgen on Windows ARM64)
-# is on PATH / LIBCLANG_PATH if installed locally.
+# Ensure LLVM clang / clang-cl / libclang are on PATH / LIBCLANG_PATH if installed locally.
 $LocalLlvm = Join-Path $env:LOCALAPPDATA "Programs\LLVM\bin"
 if ((Test-Path (Join-Path $LocalLlvm "clang.exe")) -and ($env:PATH -notlike "*$LocalLlvm*")) {
     $env:PATH = "$LocalLlvm;$env:PATH"
@@ -29,23 +34,23 @@ if (-not $env:LIBCLANG_PATH -and (Test-Path (Join-Path $LocalLlvm "libclang.dll"
     $env:LIBCLANG_PATH = $LocalLlvm
 }
 
-# Ensure CMake from Visual Studio Build Tools is on PATH for building jolta-ai (llama.cpp).
-if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-    $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) {
-        $vsPath = & $vswhere -latest -products * -property installationPath
-        if ($vsPath) {
-            $vsCmake = Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
-            if (Test-Path (Join-Path $vsCmake "cmake.exe")) {
-                $env:PATH = "$vsCmake;$env:PATH"
-            }
+# Locate Visual Studio Build Tools (for CMake, Ninja, and vcvarsall.bat).
+$VsPath = $null
+$vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $vswhere) {
+    $VsPath = & $vswhere -latest -products * -property installationPath
+}
+if ($VsPath) {
+    $vsCmake = Join-Path $VsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+    $vsNinja = Join-Path $VsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+    foreach ($dir in @($vsCmake, $vsNinja)) {
+        if ((Test-Path $dir) -and ($env:PATH -notlike "*$dir*")) {
+            $env:PATH = "$dir;$env:PATH"
         }
     }
 }
 
 $Profile = if ($Release) { "release" } else { "debug" }
-$CargoFlags = @("--target", $Target)
-if ($Release) { $CargoFlags += "--release" }
 
 function Copy-IfChanged {
     param([string]$Source, [string]$Destination)
@@ -64,68 +69,275 @@ function Copy-IfChanged {
     return $true
 }
 
-Push-Location $Root
-try {
-    Write-Host "Building jolta-ffi ($Profile, $Target)..."
-    & cargo build -p jolta-ffi --lib @CargoFlags
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    $DllPath = Join-Path $Root "target\$Target\$Profile\jolta_ffi.dll"
-    if (-not (Test-Path $DllPath)) {
-        throw "Expected DLL not found: $DllPath"
+function Find-VulkanSdk {
+    param([string]$ArchName)
+    $candidates = @()
+    $localBase = Join-Path $env:LOCALAPPDATA "VulkanSDK"
+    if (Test-Path $localBase) {
+        $candidates += Get-ChildItem $localBase -Directory | Where-Object { $_.Name -like "*-$ArchName" } | Sort-Object Name -Descending | ForEach-Object { $_.FullName }
     }
-
-    $WorkDir = Join-Path $Root "target\jolta-ffi-cs"
-    if (Test-Path $WorkDir) { Remove-Item -Recurse -Force $WorkDir }
-    New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-
-    Write-Host "Generating C# bindings with uniffi-bindgen-cs..."
-    $UniffiConfig = Join-Path $Pkg "uniffi.toml"
-    $BindgenArgs = @("--library", $DllPath, "--out-dir", $WorkDir, "--no-format")
-    if (Test-Path $UniffiConfig) {
-        $BindgenArgs += @("--config", $UniffiConfig)
-    }
-    & uniffi-bindgen-cs @BindgenArgs
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    $changedCs = 0
-    foreach ($file in (Get-ChildItem -Path $WorkDir -Filter "*.cs")) {
-        if (Copy-IfChanged $file.FullName (Join-Path $GeneratedDir $file.Name)) {
-            $changedCs++
+    if ($env:VULKAN_SDK -and (Test-Path (Join-Path $env:VULKAN_SDK "Lib\vulkan-1.lib"))) {
+        # Only reuse env:VULKAN_SDK when its name doesn't explicitly belong to the other arch.
+        $otherArch = if ($ArchName -eq "arm64") { "-x64" } else { "-arm64" }
+        if (-not $env:VULKAN_SDK.ToLowerInvariant().EndsWith($otherArch)) {
+            $candidates += $env:VULKAN_SDK
         }
     }
-    $changedDll = Copy-IfChanged $DllPath (Join-Path $NativeDir "jolta_ffi.dll")
+    if (Test-Path "C:\VulkanSDK") {
+        $candidates += Get-ChildItem "C:\VulkanSDK" -Directory | Sort-Object Name -Descending | ForEach-Object { $_.FullName }
+    }
+    foreach ($c in $candidates) {
+        if ((Test-Path (Join-Path $c "Lib\vulkan-1.lib")) -and (Test-Path (Join-Path $c "Bin\glslc.exe"))) {
+            return $c
+        }
+    }
+    return $null
+}
 
-    Write-Host "Building jolta-cli and jolta-mcp ($Profile, $Target)..."
-    & cargo build -p jolta-cli -p jolta-mcp @CargoFlags
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+function Get-VsEnvForArch {
+    param([string]$ArchName)
+    if (-not $VsPath) { return @{} }
+    $vcvars = Join-Path $VsPath "VC\Auxiliary\Build\vcvarsall.bat"
+    if (-not (Test-Path $vcvars)) { return @{} }
+    $hostArch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+    $targetVcArch = if ($ArchName -eq "arm64") { "arm64" } else { "x64" }
+    $pair = if ($hostArch -eq $targetVcArch) { $targetVcArch } else { "${hostArch}_${targetVcArch}" }
 
-    # jolta-ai runs local Gemma 4 models via llama.cpp. Always release: llama.cpp is unusable in debug.
-    # On MSVC ARM64, ggml-cpu requires GGML_NATIVE=ON (which llama-cpp-sys-2 enables when target-cpu=native)
-    # unless building with clang-cl + GGML_CPU_ARM_ARCH.
-    Write-Host "Building jolta-ai (release, $Target)..."
-    $prevRustFlags = $env:RUSTFLAGS
+    $lines = cmd.exe /c "`"$vcvars`" $pair >nul 2>&1 && set"
+    $envMap = @{}
+    foreach ($line in $lines) {
+        $eq = $line.IndexOf('=')
+        if ($eq -gt 0) {
+            $envMap[$line.Substring(0, $eq)] = $line.Substring($eq + 1)
+        }
+    }
+    return $envMap
+}
+
+function Invoke-WithEnv {
+    param([hashtable]$Overrides, [scriptblock]$Body)
+    $saved = @{}
+    foreach ($k in $Overrides.Keys) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k, "Process")
+        [Environment]::SetEnvironmentVariable($k, $Overrides[$k], "Process")
+    }
     try {
-        if ($Target -eq "aarch64-pc-windows-msvc" -and -not $env:RUSTFLAGS -and -not $env:CMAKE_C_COMPILER) {
-            $env:RUSTFLAGS = "-C target-cpu=native"
-        }
-        & cargo build -p jolta-ai --target $Target --release
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $Body
     }
     finally {
-        if ($null -eq $prevRustFlags) {
-            Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
-        } else {
-            $env:RUSTFLAGS = $prevRustFlags
+        foreach ($k in $saved.Keys) {
+            if ($null -eq $saved[$k]) {
+                Remove-Item "Env:$k" -ErrorAction SilentlyContinue
+            } else {
+                [Environment]::SetEnvironmentVariable($k, $saved[$k], "Process")
+            }
         }
     }
+}
 
-    Copy-IfChanged (Join-Path $Root "target\$Target\$Profile\jolta.exe") (Join-Path $HelpersDir "jolta.exe") | Out-Null
-    Copy-IfChanged (Join-Path $Root "target\$Target\$Profile\jolta-mcp.exe") (Join-Path $HelpersDir "jolta-mcp.exe") | Out-Null
-    Copy-IfChanged (Join-Path $Root "target\$Target\release\jolta-ai.exe") (Join-Path $HelpersDir "jolta-ai.exe") | Out-Null
+# Resolve list of (ArchName, TargetTriple) pairs to build.
+$Jobs = @()
+if (-not [string]::IsNullOrWhiteSpace($Target)) {
+    $a = if ($Target -like "x86_64-*") { "x64" } else { "arm64" }
+    $Jobs += ,@($a, $Target)
+} elseif ($Arch -eq "both") {
+    $Jobs += ,@("arm64", "aarch64-pc-windows-msvc")
+    $Jobs += ,@("x64", "x86_64-pc-windows-msvc")
+} elseif ($Arch -eq "x64") {
+    $Jobs += ,@("x64", "x86_64-pc-windows-msvc")
+} else {
+    $Jobs += ,@("arm64", "aarch64-pc-windows-msvc")
+}
 
-    Write-Host "JoltaFFI, jolta.exe, jolta-mcp.exe and jolta-ai.exe (${Profile}: $Target) updated ($changedCs C# file(s) changed, DLL changed: $changedDll)."
+$HostArch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+$BindingsGenerated = $false
+
+function Mount-ShortDrive {
+    param([string]$TargetPath)
+    if (-not (Test-Path $TargetPath)) {
+        New-Item -ItemType Directory -Force -Path $TargetPath | Out-Null
+    }
+    foreach ($letter in @('J','K','L','M','X','Y','Z','W','V','U')) {
+        if (-not (Test-Path "${letter}:\")) {
+            & subst "${letter}:" $TargetPath
+            if ($LASTEXITCODE -eq 0) {
+                return "${letter}:"
+            }
+        }
+    }
+    return $null
+}
+
+$AiRealTargetDir = Join-Path $Root "target\ai"
+$AiShortDrive = Mount-ShortDrive -TargetPath $AiRealTargetDir
+$AiTargetDir = if ($AiShortDrive) { "$AiShortDrive\" } else { $AiRealTargetDir }
+
+Push-Location $Root
+try {
+    foreach ($job in $Jobs) {
+        $archName = $job[0]
+        $triple = $job[1]
+        $cargoFlags = @("--target", $triple)
+        if ($Release) { $cargoFlags += "--release" }
+
+        Write-Host "=== Building Rust core for $archName ($Profile, $triple) ==="
+        & cargo build -p jolta-ffi --lib @cargoFlags
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        $dllPath = Join-Path $Root "target\$triple\$Profile\jolta_ffi.dll"
+        if (-not (Test-Path $dllPath)) {
+            throw "Expected DLL not found: $dllPath"
+        }
+
+        $changedCs = 0
+        if (-not $BindingsGenerated) {
+            $workDir = Join-Path $Root "target\jolta-ffi-cs"
+            if (Test-Path $workDir) { Remove-Item -Recurse -Force $workDir }
+            New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+
+            Write-Host "Generating C# bindings with uniffi-bindgen-cs..."
+            $uniffiConfig = Join-Path $Pkg "uniffi.toml"
+            $bindgenArgs = @("--library", $dllPath, "--out-dir", $workDir, "--no-format")
+            if (Test-Path $uniffiConfig) {
+                $bindgenArgs += @("--config", $uniffiConfig)
+            }
+            & uniffi-bindgen-cs @bindgenArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            foreach ($file in (Get-ChildItem -Path $workDir -Filter "*.cs")) {
+                if (Copy-IfChanged $file.FullName (Join-Path $GeneratedDir $file.Name)) {
+                    $changedCs++
+                }
+            }
+            $BindingsGenerated = $true
+        }
+
+        $archNativeDir = Join-Path $NativeDir $archName
+        $changedDll = Copy-IfChanged $dllPath (Join-Path $archNativeDir "jolta_ffi.dll")
+        if ($archName -eq $HostArch) {
+            Copy-IfChanged $dllPath (Join-Path $NativeDir "jolta_ffi.dll") | Out-Null
+        }
+
+        Write-Host "Building jolta-cli and jolta-mcp ($Profile, $triple)..."
+        & cargo build -p jolta-cli -p jolta-mcp @cargoFlags
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        # Build jolta-ai with dynamic-backends (portable ARM64 / multi-variant x64 CPU + optional Vulkan GPU).
+        # Always release: llama.cpp is unusable in debug.
+        # Uses the short subst drive ($AiTargetDir -> target\ai) so ggml-vulkan's nested ExternalProject
+        # (vulkan-shaders-gen) stays well below Windows's 250-char CMake object path limit.
+        $vkSdk = if ($NoVulkan) { $null } else { Find-VulkanSdk -ArchName $archName }
+        $aiArgs = @("build", "-p", "jolta-ai", "--target", $triple, "--release")
+        $envOverrides = @{
+            "CARGO_TARGET_DIR" = $AiTargetDir
+        }
+
+        if ($vkSdk) {
+            $aiArgs += @("--features", "vulkan")
+            $envOverrides["VULKAN_SDK"] = $vkSdk
+            $envOverrides["PATH"] = "$(Join-Path $vkSdk 'Bin');$($env:PATH)"
+            Write-Host "Building jolta-ai (release, $triple, dynamic CPU variants + Vulkan GPU via $vkSdk)..."
+        } else {
+            Write-Host "Building jolta-ai (release, $triple, dynamic CPU variants, no Vulkan SDK found)..."
+        }
+
+        # On ARM64, GGML_CPU_ALL_VARIANTS doesn't support Windows yet upstream, so we enable
+        # GGML_BACKEND_DL=ON (for dynamic ggml-cpu.dll + optional ggml-vulkan.dll) and compile
+        # a portable armv8.2-a+fp16+dotprod CPU backend via clang-cl + Ninja (runs on Surface Pro X,
+        # Snapdragon 8cx / X Plus / X Elite, and Apple Silicon VMs without host-only probing).
+        $clangCl = (Get-Command clang-cl.exe -ErrorAction SilentlyContinue)?.Source
+        $ninja = (Get-Command ninja.exe -ErrorAction SilentlyContinue)?.Source
+        if ($archName -eq "arm64" -and $clangCl -and $ninja) {
+            $vsEnv = Get-VsEnvForArch -ArchName "arm64"
+            foreach ($key in @("INCLUDE", "LIB", "LIBPATH")) {
+                if ($vsEnv.ContainsKey($key)) { $envOverrides[$key] = $vsEnv[$key] }
+            }
+            if ($vsEnv.ContainsKey("Path")) {
+                $prefix = if ($vkSdk) { "$(Join-Path $vkSdk 'Bin');$LocalLlvm;" } else { "$LocalLlvm;" }
+                $envOverrides["PATH"] = "$prefix$($vsEnv['Path'])"
+            }
+            $envOverrides["CMAKE_GENERATOR"] = "Ninja"
+            $envOverrides["CMAKE_C_COMPILER"] = $clangCl.Replace('\', '/')
+            $envOverrides["CMAKE_CXX_COMPILER"] = $clangCl.Replace('\', '/')
+            $envOverrides["CMAKE_C_COMPILER_TARGET"] = "aarch64-pc-windows-msvc"
+            $envOverrides["CMAKE_CXX_COMPILER_TARGET"] = "aarch64-pc-windows-msvc"
+            $envOverrides["CMAKE_SYSTEM_PROCESSOR"] = "ARM64"
+            $envOverrides["CC_aarch64_pc_windows_msvc"] = $clangCl
+            $envOverrides["CXX_aarch64_pc_windows_msvc"] = $clangCl
+            $envOverrides["CXXFLAGS"] = "/EHsc"
+            $envOverrides["GGML_BACKEND_DL"] = "ON"
+            $envOverrides["GGML_CPU_ARM_ARCH"] = "armv8.2-a+fp16+dotprod"
+            Write-Host "  Using clang-cl + Ninja for portable ARM64 (armv8.2-a+fp16+dotprod) + dynamic backends"
+        } elseif ($archName -eq "x64") {
+            # Use Ninja + MSVC x64 toolchain (from vcvarsall) so ggml-vulkan's nested ExternalProject
+            # avoids MSBuild's deep .tlog paths and compiles all x64 CPU variants + Vulkan in parallel.
+            $vsEnv = Get-VsEnvForArch -ArchName "x64"
+            foreach ($key in @("INCLUDE", "LIB", "LIBPATH")) {
+                if ($vsEnv.ContainsKey($key)) { $envOverrides[$key] = $vsEnv[$key] }
+            }
+            if ($vsEnv.ContainsKey("Path")) {
+                $prefix = if ($vkSdk) { "$(Join-Path $vkSdk 'Bin');$LocalLlvm;" } else { "$LocalLlvm;" }
+                $envOverrides["PATH"] = "$prefix$($vsEnv['Path'])"
+            }
+            if ($ninja) {
+                $envOverrides["CMAKE_GENERATOR"] = "Ninja"
+                $envOverrides["CMAKE_C_COMPILER"] = "cl.exe"
+                $envOverrides["CMAKE_CXX_COMPILER"] = "cl.exe"
+                $envOverrides["CXXFLAGS"] = "/EHsc"
+            }
+        }
+
+        Invoke-WithEnv -Overrides $envOverrides -Body {
+            & cargo @aiArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+
+        $archHelpersDir = Join-Path $HelpersDir $archName
+        New-Item -ItemType Directory -Force -Path $archHelpersDir | Out-Null
+
+        Copy-IfChanged (Join-Path $Root "target\$triple\$Profile\jolta.exe") (Join-Path $archHelpersDir "jolta.exe") | Out-Null
+        Copy-IfChanged (Join-Path $Root "target\$triple\$Profile\jolta-mcp.exe") (Join-Path $archHelpersDir "jolta-mcp.exe") | Out-Null
+        Copy-IfChanged (Join-Path $AiRealTargetDir "$triple\release\jolta-ai.exe") (Join-Path $archHelpersDir "jolta-ai.exe") | Out-Null
+
+        # Copy llama.dll / ggml*.dll (runtime core libs + dynamic CPU variants + ggml-vulkan.dll).
+        # Clear stale ggml*.dll from the arch helper folder first so removed variants don't linger.
+        Get-ChildItem $archHelpersDir -Filter "ggml*.dll" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        $copiedBackends = @()
+        $relDir = Join-Path $AiRealTargetDir "$triple\release"
+        foreach ($dll in (Get-ChildItem $relDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq "llama.dll" -or $_.Name -like "ggml*.dll" })) {
+            Copy-IfChanged $dll.FullName (Join-Path $archHelpersDir $dll.Name) | Out-Null
+            $copiedBackends += $dll.Name
+        }
+        $sysBuildDir = Get-ChildItem (Join-Path $relDir "build") -Directory -Filter "llama-cpp-sys-2-*" -ErrorAction SilentlyContinue |
+            Where-Object { Test-Path (Join-Path $_.FullName "out") } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+        if ($sysBuildDir) {
+            foreach ($sub in @("out\backends", "out\bin")) {
+                $dirPath = Join-Path $sysBuildDir.FullName $sub
+                if (Test-Path $dirPath) {
+                    foreach ($dll in (Get-ChildItem $dirPath -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq "llama.dll" -or $_.Name -like "ggml*.dll" })) {
+                        Copy-IfChanged $dll.FullName (Join-Path $archHelpersDir $dll.Name) | Out-Null
+                        $copiedBackends += $dll.Name
+                    }
+                }
+            }
+        }
+
+        # Keep top-level windows/Helpers mirrored with host arch for convenience scripts (leak-check, cli).
+        if ($archName -eq $HostArch) {
+            Copy-IfChanged (Join-Path $archHelpersDir "jolta.exe") (Join-Path $HelpersDir "jolta.exe") | Out-Null
+            Copy-IfChanged (Join-Path $archHelpersDir "jolta-mcp.exe") (Join-Path $HelpersDir "jolta-mcp.exe") | Out-Null
+            Copy-IfChanged (Join-Path $archHelpersDir "jolta-ai.exe") (Join-Path $HelpersDir "jolta-ai.exe") | Out-Null
+        }
+
+        $backendSummary = if ($copiedBackends.Count -gt 0) { ($copiedBackends | Sort-Object -Unique) -join ", " } else { "static" }
+        Write-Host "Updated $archName ($Profile): DLL changed=$changedDll, C# changed=$changedCs, AI backends=[$backendSummary]"
+    }
 }
 finally {
     Pop-Location
+    if ($AiShortDrive) {
+        & subst $AiShortDrive /D 2>$null | Out-Null
+    }
 }

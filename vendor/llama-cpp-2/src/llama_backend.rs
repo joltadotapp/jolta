@@ -184,8 +184,9 @@ impl Drop for LlamaBackend {
 /// Load GGML backend modules from the given directory.
 ///
 /// Call this before [`LlamaBackend::init`] to enable runtime hardware selection
-/// (Vulkan, CPU-AVX512, CPU-AVX2, etc.) when built with the `dynamic-backends` feature.
-#[cfg(feature = "dynamic-backends")]
+/// (Vulkan, CPU-AVX512, CPU-AVX2, etc.) when built with `dynamic-backends` or
+/// `dynamic-link` + `GGML_BACKEND_DL=ON`.
+#[cfg(any(feature = "dynamic-backends", feature = "dynamic-link"))]
 pub fn load_backends_from_path(path: &std::path::Path) {
     let s = std::ffi::CString::new(path.to_str().expect("path must be valid UTF-8"))
         .expect("path must not contain null bytes");

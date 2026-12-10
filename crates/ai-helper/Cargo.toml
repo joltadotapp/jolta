@@ -9,13 +9,21 @@ publish.workspace = true
 name = "jolta-ai"
 path = "src/main.rs"
 
+[features]
+default = []
+vulkan = ["llama-cpp-2/vulkan"]
+
 [dependencies]
 serde_json.workspace = true
 
-# llama.cpp builds with Metal on Apple silicon and CPU (NEON / AVX) on Windows
-# with no extra runtime dependencies. Other platforms use a cloud provider for now.
+# llama.cpp builds with Metal on Apple silicon and dynamically-loaded CPU + optional
+# Vulkan backends on Windows (x64 uses GGML_CPU_ALL_VARIANTS via dynamic-backends;
+# ARM64 uses dynamic-link + GGML_BACKEND_DL=ON + portable armv8.2-a+fp16+dotprod via clang-cl).
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 llama-cpp-2 = { version = "=0.1.160", default-features = false, features = ["metal"] }
 
-[target.'cfg(target_os = "windows")'.dependencies]
-llama-cpp-2 = { version = "=0.1.160", default-features = false }
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
+llama-cpp-2 = { version = "=0.1.160", default-features = false, features = ["dynamic-backends"] }
+
+[target.'cfg(all(target_os = "windows", target_arch = "aarch64"))'.dependencies]
+llama-cpp-2 = { version = "=0.1.160", default-features = false, features = ["dynamic-link"] }

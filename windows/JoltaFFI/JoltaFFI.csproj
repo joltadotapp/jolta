@@ -5,12 +5,18 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Platforms>ARM64;x64;AnyCPU</Platforms>
+    <JoltaNativeArch Condition="'$(Platform)' == 'x64' OR '$(RuntimeIdentifier)' == 'win-x64'">x64</JoltaNativeArch>
+    <JoltaNativeArch Condition="'$(JoltaNativeArch)' == ''">arm64</JoltaNativeArch>
     <!-- Generated UniFFI bindings trigger nullable/naming warnings; keep them isolated here, matching apple/JoltaFFI. -->
     <NoWarn>$(NoWarn);CS0108;CS0168;CS0169;CS0219;CS0414;CS0649;CS1998;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;CS8632</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="native\jolta_ffi.dll" Condition="Exists('native\jolta_ffi.dll')">
+    <Content Include="native\$(JoltaNativeArch)\jolta_ffi.dll" Condition="Exists('native\$(JoltaNativeArch)\jolta_ffi.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>jolta_ffi.dll</Link>
+    </Content>
+    <Content Include="native\jolta_ffi.dll" Condition="!Exists('native\$(JoltaNativeArch)\jolta_ffi.dll') AND Exists('native\jolta_ffi.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>jolta_ffi.dll</Link>
     </Content>

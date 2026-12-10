@@ -9,10 +9,14 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <EnableMsixTooling>false</EnableMsixTooling>
-    <Platforms>ARM64</Platforms>
-    <RuntimeIdentifiers>win-arm64</RuntimeIdentifiers>
-    <RuntimeIdentifier>win-arm64</RuntimeIdentifier>
-    <PlatformTarget>ARM64</PlatformTarget>
+    <Platforms>ARM64;x64</Platforms>
+    <RuntimeIdentifiers>win-arm64;win-x64</RuntimeIdentifiers>
+    <JoltaArch Condition="'$(Platform)' == 'x64'">x64</JoltaArch>
+    <JoltaArch Condition="'$(JoltaArch)' == ''">arm64</JoltaArch>
+    <RuntimeIdentifier Condition="'$(JoltaArch)' == 'x64'">win-x64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(JoltaArch)' == 'arm64'">win-arm64</RuntimeIdentifier>
+    <PlatformTarget Condition="'$(JoltaArch)' == 'x64'">x64</PlatformTarget>
+    <PlatformTarget Condition="'$(JoltaArch)' == 'arm64'">ARM64</PlatformTarget>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
@@ -26,7 +30,19 @@
     <ProjectReference Include="..\JoltaFFI\JoltaFFI.csproj" />
   </ItemGroup>
 
-  <ItemGroup Condition="Exists('..\Helpers\jolta-ai.exe')">
+  <ItemGroup Condition="Exists('..\Helpers\$(JoltaArch)\jolta-ai.exe')">
+    <Content Include="..\Helpers\$(JoltaArch)\jolta-ai.exe" Link="jolta-ai.exe">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Helpers\$(JoltaArch)\llama.dll" Condition="Exists('..\Helpers\$(JoltaArch)\llama.dll')" Link="llama.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Helpers\$(JoltaArch)\ggml*.dll" Link="%(Filename)%(Extension)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup Condition="!Exists('..\Helpers\$(JoltaArch)\jolta-ai.exe') AND Exists('..\Helpers\jolta-ai.exe')">
     <Content Include="..\Helpers\jolta-ai.exe" Link="jolta-ai.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
