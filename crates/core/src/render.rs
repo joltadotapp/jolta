@@ -740,6 +740,18 @@ fn listed(raw: &[u8], clean: &str, id: i64) -> Vec<Attachment> {
 /// Writes the attachments the reader lists for a message into `dir`. A name
 /// already there gets " 2", " 3" before its extension. Returns the paths.
 pub fn save_listed(raw: &[u8], id: i64, dir: &std::path::Path) -> crate::Result<Vec<std::path::PathBuf>> {
+    save_listed_with(raw, id, dir, |path, bytes| std::fs::write(path, bytes))
+}
+
+fn save_listed_with<F>(
+    raw: &[u8],
+    id: i64,
+    dir: &std::path::Path,
+    mut write_file: F,
+) -> crate::Result<Vec<std::path::PathBuf>>
+where
+    F: FnMut(&std::path::Path, &[u8]) -> std::io::Result<()>,
+{
     let clean = clean_body(raw, &sanitizer_for(Some((id, Default::default())))).0;
     let mut saved = Vec::new();
     for f in listed(raw, &clean, id) {
@@ -754,7 +766,12 @@ pub fn save_listed(raw: &[u8], id: i64, dir: &std::path::Path) -> crate::Result<
             path = dir.join(format!("{stem} {n}{ext}"));
             n += 1;
         }
-        std::fs::write(&path, bytes)?;
+        if let Err(e) = write_file(&path, &bytes) {
+            for written in &saved {
+                let _ = std::fs::remove_file(written);
+            }
+            return Err(e.into());
+        }
         #[cfg(windows)]
         {
             // Stamp Mark-of-the-Web (ZoneId=3, Internet) on exported email attachments so
@@ -1147,6 +1164,30 @@ input[value^="a"] { background: url(http://evil.test/5) }
         let motw = std::fs::read_to_string(std::path::PathBuf::from(ads)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(motw.contains("ZoneId=3"), "expected ZoneId=3 in Zone.Identifier: {motw}");
+    }
+
+    #[test]
+    fn partial_attachment_export_cleans_up_earlier_files_on_error() {
+        let raw = b"Subject: t\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\nhi\r\n\
+            --b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"a.txt\"\r\n\r\none\r\n\
+            --b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"b.txt\"\r\n\r\ntwo\r\n\
+            --b--\r\n";
+        let dir = std::env::temp_dir().join(format!("jolta-pe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut count = 0usize;
+        let res = save_listed_with(raw, 1, &dir, |path, bytes| {
+            count += 1;
+            if count == 2 {
+                return Err(std::io::Error::other("simulated write failure"));
+            }
+            std::fs::write(path, bytes)
+        });
+        let first_exists = dir.join("a.txt").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "expected write error for second attachment, got {res:?}");
+        assert!(!first_exists, "earlier exported attachment was not cleaned up after later write failure");
     }
 
     fn view(raw: &[u8]) -> MessageView<'_> {

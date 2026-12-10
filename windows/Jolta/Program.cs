@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.UI.Dispatching;
@@ -99,56 +100,49 @@ public sealed class LaunchOptions
     }
 
     /// <summary>
-    /// Extracts the first <c>mailto:</c> URI from a raw Windows command line string
-    /// (such as <c>ILaunchActivatedEventArgs.Arguments</c> on redirected portable launches).
+    /// Extracts the <c>mailto:</c> URI from a raw Windows command line string
+    /// (such as <c>ILaunchActivatedEventArgs.Arguments</c> on redirected portable launches)
+    /// using Win32 <c>CommandLineToArgvW</c> and the same option parser as cold launch.
     /// </summary>
     public static Uri? TryParseMailtoFromCommandLine(string? commandLine)
     {
         if (string.IsNullOrWhiteSpace(commandLine)) return null;
-        foreach (var token in SplitCommandLine(commandLine))
-        {
-            if (token.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) &&
-                Uri.TryCreate(token, UriKind.Absolute, out var uri))
-            {
-                return uri;
-            }
-        }
-        return null;
+        var argv = SplitCommandLineWindows(commandLine);
+        return argv.Length == 0 ? null : ParseArgs(argv).MailtoUri;
     }
 
-    private static List<string> SplitCommandLine(string commandLine)
+    private static string[] SplitCommandLineWindows(string commandLine)
     {
-        var result = new List<string>();
-        var current = new StringBuilder();
-        bool inQuotes = false;
-        for (int i = 0; i < commandLine.Length; i++)
+        IntPtr argvPtr = CommandLineToArgvW(commandLine, out int argc);
+        if (argvPtr == IntPtr.Zero || argc <= 0) return Array.Empty<string>();
+        try
         {
-            char c = commandLine[i];
-            if (c == '"')
+            var result = new string[argc];
+            for (int i = 0; i < argc; i++)
             {
-                inQuotes = !inQuotes;
+                IntPtr strPtr = Marshal.ReadIntPtr(argvPtr, i * IntPtr.Size);
+                result[i] = Marshal.PtrToStringUni(strPtr) ?? "";
             }
-            else if (!inQuotes && char.IsWhiteSpace(c))
-            {
-                if (current.Length > 0)
-                {
-                    result.Add(current.ToString());
-                    current.Clear();
-                }
-            }
-            else
-            {
-                current.Append(c);
-            }
+            return result;
         }
-        if (current.Length > 0)
+        finally
         {
-            result.Add(current.ToString());
+            LocalFree(argvPtr);
         }
-        return result;
     }
+
+    [DllImport("shell32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CommandLineToArgvW(string lpCmdLine, out int pNumArgs);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
 
     public static void Parse(string[] args)
+    {
+        Current = ParseArgs(args);
+    }
+
+    private static LaunchOptions ParseArgs(string[] args)
     {
         var opts = new LaunchOptions();
         for (int i = 0; i < args.Length; i++)
@@ -192,6 +186,6 @@ public sealed class LaunchOptions
                     break;
             }
         }
-        Current = opts;
+        return opts;
     }
 }

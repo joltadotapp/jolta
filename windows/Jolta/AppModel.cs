@@ -844,6 +844,12 @@ public sealed class AppModel : CoreListener, IDisposable
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null) return;
 
+            if (!Platform.AttachmentSecurity.SupportsZoneIdentifier(folder.Path))
+            {
+                ShowToast($"Can't save attachments to {folder.Name}: that drive doesn't preserve Windows security origin markers (Zone.Identifier). Choose an NTFS folder.");
+                return;
+            }
+
             var saved = await Core.SaveAttachments(messageId, folder.Path);
             int blocked = 0;
             foreach (var savedPath in saved)

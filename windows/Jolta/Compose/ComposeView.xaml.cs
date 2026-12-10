@@ -305,7 +305,7 @@ public sealed partial class ComposeView : UserControl
         HideAllSuggestions();
         CommitAllPendingRecipients();
         SyncFieldsToDraft();
-        if (!ComposeHelpers.IsEmpty(_draft))
+        if (ShouldPersistDraft())
         {
             SaveDraftNow(showStatus: false);
         }
@@ -463,15 +463,15 @@ public sealed partial class ComposeView : UserControl
             return;
         }
 
-        bool hasContent = !ComposeHelpers.IsEmpty(_draft);
-        if (hasContent)
+        bool shouldSave = ShouldPersistDraft();
+        if (shouldSave)
         {
             SaveDraftNow(showStatus: false);
         }
 
         CloseInternal();
 
-        if (hasContent)
+        if (shouldSave)
         {
             _model.ShowToast("Saved to Drafts");
         }
@@ -978,11 +978,14 @@ public sealed partial class ComposeView : UserControl
         ScheduleAutosave();
     }
 
+    private bool ShouldPersistDraft() =>
+        _draft is not null && (_draft.DraftId is not null || !ComposeHelpers.IsEmpty(_draft));
+
     private void ScheduleAutosave()
     {
         if (_autosaveTimer is null || _draft is null) return;
         _autosaveTimer.Stop();
-        if (!ComposeHelpers.IsEmpty(_draft))
+        if (ShouldPersistDraft())
         {
             _autosaveTimer.Start();
         }
@@ -1000,7 +1003,7 @@ public sealed partial class ComposeView : UserControl
 
         CommitAllPendingRecipients();
         SyncFieldsToDraft();
-        if (_draft.DraftId is null && ComposeHelpers.IsEmpty(_draft)) return true;
+        if (!ShouldPersistDraft()) return true;
 
         return SaveDraftNow(showStatus: false, out error);
     }
@@ -1011,7 +1014,7 @@ public sealed partial class ComposeView : UserControl
     {
         error = null;
         if (_model is null || _draft is null) return true;
-        if (_draft.DraftId is null && ComposeHelpers.IsEmpty(_draft)) return true;
+        if (!ShouldPersistDraft()) return true;
 
         try
         {

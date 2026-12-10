@@ -57,6 +57,44 @@ public static class AttachmentSecurity
         return BlockedExtensions.Contains(ext);
     }
 
+    private const uint FileNamedStreams = 0x00040000;
+
+    /// <summary>
+    /// Returns true if the volume hosting <paramref name="directoryPath"/> supports NTFS
+    /// alternate data streams (required to preserve Mark-of-the-Web <c>Zone.Identifier</c>,
+    /// e.g. NTFS/ReFS; false for FAT32/exFAT).
+    /// </summary>
+    public static bool SupportsZoneIdentifier(string directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath)) return false;
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(directoryPath));
+            if (string.IsNullOrEmpty(root)) return false;
+            if (!root.EndsWith('\\')) root += "\\";
+            if (!GetVolumeInformationW(root, IntPtr.Zero, 0, out _, out _, out uint flags, IntPtr.Zero, 0))
+            {
+                return false;
+            }
+            return (flags & FileNamedStreams) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeInformationW(
+        string lpRootPathName,
+        IntPtr lpVolumeNameBuffer,
+        uint nVolumeNameSize,
+        out uint lpVolumeSerialNumber,
+        out uint lpMaximumComponentLength,
+        out uint lpFileSystemFlags,
+        IntPtr lpFileSystemNameBuffer,
+        uint nFileSystemNameSize);
+
     /// <summary>
     /// Stamps the NTFS <c>:Zone.Identifier</c> alternate data stream with <c>ZoneId=3</c>
     /// (Internet zone) so Windows marks the file as coming from email even if COM fails.
