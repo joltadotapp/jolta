@@ -52,6 +52,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Ensure Azure CLI is on PATH
+        shell: pwsh
+        run: |
+          foreach ($dir in @(
+              "C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin",
+              "C:\Program Files (x86)\Microsoft SDKs\Azure\CLI2\wbin"
+          )) {
+              if (Test-Path (Join-Path $dir "az.cmd")) {
+                  Add-Content -Path $env:GITHUB_PATH -Value $dir
+              }
+          }
+
       - name: Log in to Azure (OIDC)
         uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
         with:

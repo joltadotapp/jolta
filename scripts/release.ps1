@@ -322,6 +322,8 @@ function Find-ArtifactSigningDlib {
     $roots = @(
         (Join-Path $env:LOCALAPPDATA "Microsoft\MicrosoftArtifactSigningClientTools"),
         (Join-Path $env:LOCALAPPDATA "Microsoft\MicrosoftTrustedSigningClientTools"),
+        (Join-Path $env:APPDATA "Microsoft\MicrosoftArtifactSigningClientTools"),
+        (Join-Path $env:APPDATA "Microsoft\MicrosoftTrustedSigningClientTools"),
         "C:\Program Files\MicrosoftArtifactSigningClientTools",
         "C:\Program Files\MicrosoftTrustedSigningClientTools",
         "C:\Program Files (x86)\MicrosoftArtifactSigningClientTools",
@@ -361,6 +363,44 @@ function Find-ArtifactSigningDlib {
         }
     }
 
+    return $null
+}
+
+function Find-DotnetRootForArch {
+    param([string]$TargetArch)
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($TargetArch -eq "x64") {
+        if ($env:DOTNET_ROOT_X64) { $candidates.Add($env:DOTNET_ROOT_X64) }
+        $candidates.Add((Join-Path $env:USERPROFILE ".dotnet-x64"))
+        $candidates.Add("C:\Program Files\dotnet\x64")
+    } elseif ($TargetArch -eq "arm64") {
+        if ($env:DOTNET_ROOT_ARM64) { $candidates.Add($env:DOTNET_ROOT_ARM64) }
+    }
+    if ($env:DOTNET_ROOT) { $candidates.Add($env:DOTNET_ROOT) }
+    $candidates.Add("C:\Program Files\dotnet")
+    $candidates.Add((Join-Path $env:USERPROFILE ".dotnet"))
+    if ($TargetArch -eq "x86") {
+        $candidates.Add("C:\Program Files (x86)\dotnet")
+    }
+
+    $seen = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
+    foreach ($dir in $candidates) {
+        if (-not $dir -or -not $seen.Add($dir)) { continue }
+        $dotnetExe = Join-Path $dir "dotnet.exe"
+        if (-not (Test-Path $dotnetExe)) { continue }
+        if ((Get-PeArchitecture -FilePath $dotnetExe) -eq $TargetArch) {
+            $runtimeBase = Join-Path $dir "shared\Microsoft.NETCore.App"
+            if (Test-Path $runtimeBase) {
+                $hasNet8OrNewer = Get-ChildItem -Path $runtimeBase -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -match '^(\d+)\.' -and [int]$Matches[1] -ge 8 } |
+                    Select-Object -First 1
+                if ($hasNet8OrNewer) {
+                    return (Resolve-Path $dir).Path
+                }
+            }
+        }
+    }
     return $null
 }
 
@@ -418,6 +458,7 @@ function Invoke-SignFile {
         [string]$PfxPassword,
         [string]$MetadataPath,
         [string]$DlibPath,
+        [string]$DlibDotnetRoot,
         [string]$TsUrl
     )
 
@@ -438,9 +479,17 @@ function Invoke-SignFile {
     $signArgs += $FilePath
 
     Write-Host "Signing $(Split-Path -Leaf $FilePath)..."
-    & $SignToolPath @signArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "signtool.exe failed on $FilePath (exit code $LASTEXITCODE)."
+    $prevDotnetRoot = $env:DOTNET_ROOT
+    try {
+        if ($DlibDotnetRoot) {
+            $env:DOTNET_ROOT = $DlibDotnetRoot
+        }
+        & $SignToolPath @signArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "signtool.exe failed on $FilePath (exit code $LASTEXITCODE)."
+        }
+    } finally {
+        $env:DOTNET_ROOT = $prevDotnetRoot
     }
 }
 
@@ -566,6 +615,7 @@ $PfxPassword = ""
 $ResolvedMetadataPath = ""
 $ResolvedDlibPath = ""
 $DlibArch = ""
+$DlibDotnetRoot = ""
 $SigningSummary = "unsigned (sideload/dev)"
 if ($ShouldSign) {
     if ($UseArtifactSigning) {
@@ -581,9 +631,13 @@ if ($ShouldSign) {
         }
         $ResolvedDlibPath = Find-ArtifactSigningDlib -ExplicitPath $ArtifactSigningDlib
         if (-not $ResolvedDlibPath) {
-            throw "Azure.CodeSigning.Dlib.dll not found. Install 'winget install -e --id Microsoft.Azure.ArtifactSigningClientTools' or pass -ArtifactSigningDlib <path>."
+            throw "Azure.CodeSigning.Dlib.dll not found. Install 'Microsoft.Azure.ArtifactSigningClientTools' (or Microsoft.Trusted.Signing.Client) or pass -ArtifactSigningDlib <path>."
         }
         $DlibArch = Get-PeArchitecture -FilePath $ResolvedDlibPath
+        $DlibDotnetRoot = Find-DotnetRootForArch -TargetArch $DlibArch
+        if (-not $DlibDotnetRoot) {
+            throw "No $DlibArch .NET 8+ runtime found for Azure.CodeSigning.Dlib.dll ($DlibArch). Install one (for example: dotnet-install.ps1 -Runtime dotnet -Channel 8.0 -Architecture $DlibArch -InstallDir `"$env:USERPROFILE\.dotnet-$DlibArch`")."
+        }
         $SignTool = Find-WindowsSdkTool -ToolName "signtool.exe" -PreferredArch $DlibArch
         if (-not $SignTool) {
             throw "signtool.exe ($DlibArch) not found to match $ResolvedDlibPath. Install the Windows 10/11 SDK."
@@ -691,6 +745,7 @@ if ($ShouldSign) {
     if ($UseArtifactSigning) {
         Write-Host "  Metadata:  $ResolvedMetadataPath"
         Write-Host "  Dlib:      $ResolvedDlibPath ($DlibArch)"
+        Write-Host "  Dotnet:    $DlibDotnetRoot ($DlibArch)"
     }
 }
 Write-Host "  Publish:   $(if ($Public) { if ($PortableOnly) { 'public portable ZIPs (jolta.app R2 + GitHub)' } else { 'public (jolta.app R2 + GitHub)' } } else { 'local only' })"
@@ -883,7 +938,7 @@ try {
                     ForEach-Object { $signTargets.Add($_.FullName) }
                 foreach ($targetFile in $signTargets) {
                     if (Test-Path $targetFile) {
-                        Invoke-SignFile -SignToolPath $SignTool -FilePath $targetFile -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -MetadataPath $ResolvedMetadataPath -DlibPath $ResolvedDlibPath -TsUrl $TimestampUrl
+                        Invoke-SignFile -SignToolPath $SignTool -FilePath $targetFile -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -MetadataPath $ResolvedMetadataPath -DlibPath $ResolvedDlibPath -DlibDotnetRoot $DlibDotnetRoot -TsUrl $TimestampUrl
                     }
                 }
                 Assert-SignedFile -SignToolPath $SignTool -FilePath (Join-Path $stageDir "Jolta.exe") -ExpectedPublisher $ResolvedPublisher -RequireTimestamp ([bool]$TimestampUrl)
@@ -960,7 +1015,7 @@ try {
                 }
 
                 if ($ShouldSign) {
-                    Invoke-SignFile -SignToolPath $SignTool -FilePath $msixPath -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -MetadataPath $ResolvedMetadataPath -DlibPath $ResolvedDlibPath -TsUrl $TimestampUrl
+                    Invoke-SignFile -SignToolPath $SignTool -FilePath $msixPath -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -MetadataPath $ResolvedMetadataPath -DlibPath $ResolvedDlibPath -DlibDotnetRoot $DlibDotnetRoot -TsUrl $TimestampUrl
                     Assert-SignedFile -SignToolPath $SignTool -FilePath $msixPath -ExpectedPublisher $ResolvedPublisher -RequireTimestamp ([bool]$TimestampUrl)
                 }
                 $ProducedFiles.Add($msixPath)
