@@ -44,6 +44,7 @@ $TargetTriple = switch ($Platform.ToUpperInvariant()) {
     default { "aarch64-pc-windows-msvc" }
 }
 $JoltaCandidates = @(
+    (Join-Path $Root "windows\Helpers\$($Platform.ToLowerInvariant())\jolta.exe"),
     (Join-Path $Root "windows\Helpers\jolta.exe"),
     (Join-Path $Root "target\$TargetTriple\$CargoProfile\jolta.exe"),
     (Join-Path $Root "target\$CargoProfile\jolta.exe"),

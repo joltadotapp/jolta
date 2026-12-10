@@ -280,9 +280,9 @@ try {
         Write-Host "=== Packaging $a ($rid / $rustTarget) ==="
 
         if (-not $SkipCore) {
-            & (Join-Path $PSScriptRoot "build-core.ps1") -Release -Target $rustTarget
+            & (Join-Path $PSScriptRoot "build-core.ps1") -Release -Arch $a
             if ($LASTEXITCODE -ne 0) {
-                throw "scripts/build-core.ps1 failed for $rustTarget (exit code $LASTEXITCODE)."
+                throw "scripts/build-core.ps1 failed for $a (exit code $LASTEXITCODE)."
             }
         }
 
@@ -311,23 +311,28 @@ try {
             # Strip debug symbols from release payload.
             Get-ChildItem -Path $stageDir -Filter "*.pdb" -Recurse -File | Remove-Item -Force
 
+            $archNativeDir = Join-Path $NativeDir $a
+            $archHelpersDir = Join-Path $HelpersDir $a
+
             # Ensure Rust FFI DLL is staged.
             $ffiSrc = Find-FirstExisting @(
+                (Join-Path $archNativeDir "jolta_ffi.dll"),
                 (Join-Path $Root "target\$rustTarget\release\jolta_ffi.dll"),
                 (Join-Path $NativeDir "jolta_ffi.dll")
             )
             if (-not $ffiSrc) {
-                throw "Missing jolta_ffi.dll for $a. Run scripts/build-core.ps1 -Release -Target $rustTarget first."
+                throw "Missing jolta_ffi.dll for $a. Run scripts/build-core.ps1 -Release -Arch $a first."
             }
             Copy-Item -Force $ffiSrc (Join-Path $stageDir "jolta_ffi.dll")
 
             # Stage Rust CLI in bin\jolta.exe (avoids NTFS case collision with Jolta.exe).
             $cliSrc = Find-FirstExisting @(
+                (Join-Path $archHelpersDir "jolta.exe"),
                 (Join-Path $Root "target\$rustTarget\release\jolta.exe"),
                 (Join-Path $HelpersDir "jolta.exe")
             )
             if (-not $cliSrc) {
-                throw "Missing jolta.exe for $a. Run scripts/build-core.ps1 -Release -Target $rustTarget first."
+                throw "Missing jolta.exe for $a. Run scripts/build-core.ps1 -Release -Arch $a first."
             }
             $stageBin = Join-Path $stageDir "bin"
             New-Item -ItemType Directory -Force -Path $stageBin | Out-Null
@@ -335,16 +340,19 @@ try {
 
             # Stage MCP stdio bridge at root (matches SettingsWindow.McpHelperPath and AppExecutionAlias).
             $mcpSrc = Find-FirstExisting @(
+                (Join-Path $archHelpersDir "jolta-mcp.exe"),
                 (Join-Path $Root "target\$rustTarget\release\jolta-mcp.exe"),
                 (Join-Path $HelpersDir "jolta-mcp.exe")
             )
             if (-not $mcpSrc) {
-                throw "Missing jolta-mcp.exe for $a. Run scripts/build-core.ps1 -Release -Target $rustTarget first."
+                throw "Missing jolta-mcp.exe for $a. Run scripts/build-core.ps1 -Release -Arch $a first."
             }
             Copy-Item -Force $mcpSrc (Join-Path $stageDir "jolta-mcp.exe")
 
-            # Stage local AI helper (if built) plus any ggml-*.dll companions.
+            # Stage local AI helper plus llama.dll and dynamic ggml*.dll backends (CPU variants + optional Vulkan GPU).
             $aiSrc = Find-FirstExisting @(
+                (Join-Path $archHelpersDir "jolta-ai.exe"),
+                (Join-Path $Root "target\ai\$rustTarget\release\jolta-ai.exe"),
                 (Join-Path $Root "target\$rustTarget\release\jolta-ai.exe"),
                 (Join-Path $HelpersDir "jolta-ai.exe")
             )
@@ -354,15 +362,16 @@ try {
                 Write-Warning "jolta-ai.exe not found for $a; local on-device AI will be unavailable in this package."
             }
 
-            foreach ($ggmlSearchDir in @(
-                (Join-Path $Root "target\$rustTarget\release"),
-                (Join-Path $Root "target\$rustTarget\release\deps"),
-                $HelpersDir
+            foreach ($aiDllDir in @(
+                $archHelpersDir,
+                (Join-Path $Root "target\ai\$rustTarget\release")
             )) {
-                if (Test-Path $ggmlSearchDir) {
-                    Get-ChildItem -Path $ggmlSearchDir -Filter "ggml-*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
-                        Copy-Item -Force $_.FullName (Join-Path $stageDir $_.Name)
-                    }
+                if (Test-Path $aiDllDir) {
+                    Get-ChildItem -Path $aiDllDir -File -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -eq "llama.dll" -or $_.Name -like "ggml*.dll" } |
+                        ForEach-Object {
+                            Copy-Item -Force $_.FullName (Join-Path $stageDir $_.Name)
+                        }
                 }
             }
 
@@ -376,13 +385,16 @@ try {
 
             # Authenticode-sign executables and native DLLs before zipping/packing.
             if ($ShouldSign) {
-                $signTargets = @(
+                $signTargets = [System.Collections.Generic.List[string]]@(
                     (Join-Path $stageDir "Jolta.exe"),
                     (Join-Path $stageDir "jolta_ffi.dll"),
                     (Join-Path $stageDir "jolta-mcp.exe"),
                     (Join-Path $stageDir "jolta-ai.exe"),
                     (Join-Path $stageBin "jolta.exe")
                 )
+                Get-ChildItem -Path $stageDir -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -eq "llama.dll" -or $_.Name -like "ggml*.dll" } |
+                    ForEach-Object { $signTargets.Add($_.FullName) }
                 foreach ($targetFile in $signTargets) {
                     if (Test-Path $targetFile) {
                         Invoke-SignFile -SignToolPath $SignTool -FilePath $targetFile -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -TsUrl $TimestampUrl
