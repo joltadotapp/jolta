@@ -60,4 +60,19 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+
+  <!-- EnableMsixTooling=false skips WinUI's default publish copy for compiled .xbf and Jolta.pri files. -->
+  <Target Name="IncludeWinUiXbfAndPriInPublish" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <_WinUiXbfFiles Include="$(OutDir)**\*.xbf" />
+      <ResolvedFileToPublish Include="@(_WinUiXbfFiles)">
+        <RelativePath>%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="$(OutDir)$(AssemblyName).pri" Condition="Exists('$(OutDir)$(AssemblyName).pri')">
+        <RelativePath>$(AssemblyName).pri</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
 </Project>

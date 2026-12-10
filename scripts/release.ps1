@@ -574,6 +574,14 @@ try {
             # Strip debug symbols from release payload.
             Get-ChildItem -Path $stageDir -Filter "*.pdb" -Recurse -File | Remove-Item -Force
 
+            # Ensure WinUI compiled XAML (.xbf) and resource index (Jolta.pri) were published.
+            foreach ($requiredUiFile in @("App.xbf", "MainWindow.xbf", "Jolta.pri")) {
+                $uiPath = Join-Path $stageDir $requiredUiFile
+                if (-not (Test-Path $uiPath)) {
+                    throw "Published payload for $a is missing required WinUI file '$requiredUiFile'. Check Jolta.csproj publish targets."
+                }
+            }
+
             $archNativeDir = Join-Path $NativeDir $a
             $archHelpersDir = Join-Path $HelpersDir $a
 
@@ -719,6 +727,45 @@ try {
                 [System.IO.Compression.CompressionLevel]::Optimal,
                 $false
             )
+
+            # Smoke-test the extracted portable ZIP on the host architecture so broken packages never ship.
+            $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+            if ($a -eq $hostArch) {
+                $smokeRoot = Join-Path $env:TEMP ("jolta-smoke-{0}-{1}" -f $a, $PID)
+                $smokeApp = Join-Path $smokeRoot "app"
+                $smokeData = Join-Path $smokeRoot "data"
+                New-Item -ItemType Directory -Force -Path $smokeApp, $smokeData | Out-Null
+                try {
+                    Write-Host "Smoke-testing extracted portable ZIP ($a)..."
+                    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $smokeApp)
+                    $smokeProc = Start-Process -FilePath (Join-Path $smokeApp "Jolta.exe") -ArgumentList "--data-dir", $smokeData -PassThru
+                    try {
+                        $deadline = [DateTime]::UtcNow.AddSeconds(8)
+                        $windowOpened = $false
+                        while ([DateTime]::UtcNow -lt $deadline) {
+                            if ($smokeProc.WaitForExit(250)) {
+                                throw "Portable Jolta.exe ($a) exited immediately during smoke test with code $($smokeProc.ExitCode)."
+                            }
+                            $smokeProc.Refresh()
+                            if ($smokeProc.MainWindowHandle -ne [IntPtr]::Zero) {
+                                $windowOpened = $true
+                                break
+                            }
+                        }
+                        if (-not $windowOpened) {
+                            throw "Portable Jolta.exe ($a) stayed alive but did not create a window within 8s."
+                        }
+                    } finally {
+                        if (-not $smokeProc.HasExited) {
+                            Stop-Process -Id $smokeProc.Id -Force -ErrorAction SilentlyContinue
+                            $smokeProc.WaitForExit(3000) | Out-Null
+                        }
+                    }
+                } finally {
+                    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $smokeRoot
+                }
+            }
+
             $ProducedFiles.Add($zipPath)
 
             $msixPath = $null
