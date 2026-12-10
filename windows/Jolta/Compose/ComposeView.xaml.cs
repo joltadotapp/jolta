@@ -464,9 +464,9 @@ public sealed partial class ComposeView : UserControl
         }
 
         bool shouldSave = ShouldPersistDraft();
-        if (shouldSave)
+        if (shouldSave && !SaveDraftNow(showStatus: false, out _))
         {
-            SaveDraftNow(showStatus: false);
+            return;
         }
 
         CloseInternal();

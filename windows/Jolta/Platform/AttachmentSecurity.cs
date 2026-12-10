@@ -58,21 +58,37 @@ public static class AttachmentSecurity
     }
 
     private const uint FileNamedStreams = 0x00040000;
+    private const uint FileShareRead = 0x00000001;
+    private const uint FileShareWrite = 0x00000002;
+    private const uint FileShareDelete = 0x00000004;
+    private const uint OpenExisting = 3;
+    private const uint FileFlagBackupSemantics = 0x02000000;
+    private static readonly IntPtr InvalidHandleValue = new(-1);
 
     /// <summary>
-    /// Returns true if the volume hosting <paramref name="directoryPath"/> supports NTFS
-    /// alternate data streams (required to preserve Mark-of-the-Web <c>Zone.Identifier</c>,
-    /// e.g. NTFS/ReFS; false for FAT32/exFAT).
+    /// Returns true if the actual volume backing <paramref name="directoryPath"/> (including
+    /// mounted volumes and junctions) supports NTFS alternate data streams (required to preserve
+    /// Mark-of-the-Web <c>Zone.Identifier</c>, e.g. NTFS/ReFS; false for FAT32/exFAT).
     /// </summary>
     public static bool SupportsZoneIdentifier(string directoryPath)
     {
         if (string.IsNullOrWhiteSpace(directoryPath)) return false;
+        IntPtr handle = IntPtr.Zero;
         try
         {
-            var root = Path.GetPathRoot(Path.GetFullPath(directoryPath));
-            if (string.IsNullOrEmpty(root)) return false;
-            if (!root.EndsWith('\\')) root += "\\";
-            if (!GetVolumeInformationW(root, IntPtr.Zero, 0, out _, out _, out uint flags, IntPtr.Zero, 0))
+            handle = CreateFileW(
+                directoryPath,
+                0,
+                FileShareRead | FileShareWrite | FileShareDelete,
+                IntPtr.Zero,
+                OpenExisting,
+                FileFlagBackupSemantics,
+                IntPtr.Zero);
+            if (handle == IntPtr.Zero || handle == InvalidHandleValue)
+            {
+                return false;
+            }
+            if (!GetVolumeInformationByHandleW(handle, IntPtr.Zero, 0, out _, out _, out uint flags, IntPtr.Zero, 0))
             {
                 return false;
             }
@@ -82,11 +98,28 @@ public static class AttachmentSecurity
         {
             return false;
         }
+        finally
+        {
+            if (handle != IntPtr.Zero && handle != InvalidHandleValue)
+            {
+                CloseHandle(handle);
+            }
+        }
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool GetVolumeInformationW(
-        string lpRootPathName,
+    private static extern IntPtr CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeInformationByHandleW(
+        IntPtr hFile,
         IntPtr lpVolumeNameBuffer,
         uint nVolumeNameSize,
         out uint lpVolumeSerialNumber,
@@ -94,6 +127,9 @@ public static class AttachmentSecurity
         out uint lpFileSystemFlags,
         IntPtr lpFileSystemNameBuffer,
         uint nFileSystemNameSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     /// <summary>
     /// Stamps the NTFS <c>:Zone.Identifier</c> alternate data stream with <c>ZoneId=3</c>

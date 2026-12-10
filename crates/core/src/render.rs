@@ -740,17 +740,17 @@ fn listed(raw: &[u8], clean: &str, id: i64) -> Vec<Attachment> {
 /// Writes the attachments the reader lists for a message into `dir`. A name
 /// already there gets " 2", " 3" before its extension. Returns the paths.
 pub fn save_listed(raw: &[u8], id: i64, dir: &std::path::Path) -> crate::Result<Vec<std::path::PathBuf>> {
-    save_listed_with(raw, id, dir, |path, bytes| std::fs::write(path, bytes))
+    save_listed_with(raw, id, dir, |file, bytes| std::io::Write::write_all(file, bytes))
 }
 
 fn save_listed_with<F>(
     raw: &[u8],
     id: i64,
     dir: &std::path::Path,
-    mut write_file: F,
+    mut write_bytes: F,
 ) -> crate::Result<Vec<std::path::PathBuf>>
 where
-    F: FnMut(&std::path::Path, &[u8]) -> std::io::Result<()>,
+    F: FnMut(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
 {
     let clean = clean_body(raw, &sanitizer_for(Some((id, Default::default())))).0;
     let mut saved = Vec::new();
@@ -762,11 +762,27 @@ where
         };
         let mut path = dir.join(&name);
         let mut n = 2;
-        while path.exists() {
-            path = dir.join(format!("{stem} {n}{ext}"));
-            n += 1;
-        }
-        if let Err(e) = write_file(&path, &bytes) {
+        let mut file = loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => break file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    path = dir.join(format!("{stem} {n}{ext}"));
+                    n += 1;
+                }
+                Err(e) => {
+                    for written in &saved {
+                        let _ = std::fs::remove_file(written);
+                    }
+                    return Err(e.into());
+                }
+            }
+        };
+        // Track the file as soon as exclusive creation succeeds so rollback removes
+        // a partially written current file as well as all earlier files.
+        saved.push(path.clone());
+        let write_res = write_bytes(&mut file, &bytes);
+        drop(file);
+        if let Err(e) = write_res {
             for written in &saved {
                 let _ = std::fs::remove_file(written);
             }
@@ -781,7 +797,6 @@ where
             ads.push(":Zone.Identifier");
             let _ = std::fs::write(std::path::PathBuf::from(ads), "[ZoneTransfer]\r\nZoneId=3\r\n");
         }
-        saved.push(path);
     }
     Ok(saved)
 }
@@ -1177,17 +1192,21 @@ input[value^="a"] { background: url(http://evil.test/5) }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut count = 0usize;
-        let res = save_listed_with(raw, 1, &dir, |path, bytes| {
+        let res = save_listed_with(raw, 1, &dir, |file, bytes| {
             count += 1;
             if count == 2 {
+                // Simulate writing part of the second file before failing mid-write.
+                let _ = std::io::Write::write_all(file, &bytes[..1]);
                 return Err(std::io::Error::other("simulated write failure"));
             }
-            std::fs::write(path, bytes)
+            std::io::Write::write_all(file, bytes)
         });
         let first_exists = dir.join("a.txt").exists();
+        let second_exists = dir.join("b.txt").exists();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(res.is_err(), "expected write error for second attachment, got {res:?}");
         assert!(!first_exists, "earlier exported attachment was not cleaned up after later write failure");
+        assert!(!second_exists, "partially written current attachment was not cleaned up after write failure");
     }
 
     fn view(raw: &[u8]) -> MessageView<'_> {
