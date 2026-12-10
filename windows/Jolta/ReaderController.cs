@@ -301,7 +301,7 @@ public sealed class ReaderController
         var sw = Stopwatch.StartNew();
         LastDomContentLoadedMs = -1;
 
-        var themeCss = theme.ReaderThemeCss(textSize);
+        var themeCss = BuildThemeCss(theme, textSize);
         var imagesCss = BuildRemoteImageCss(_allowedRemoteImages);
 
         // Host-side DOM swap runs even with page IsScriptEnabled = false, keeping
@@ -784,7 +784,7 @@ public sealed class ReaderController
         _theme = theme;
         _textSize = textSize;
         if (!_initialized || !_shellLoaded) return;
-        var themeJson = JsonSerializer.Serialize(theme.ReaderThemeCss(textSize));
+        var themeJson = JsonSerializer.Serialize(BuildThemeCss(theme, textSize));
         try
         {
             await _webView.CoreWebView2.ExecuteScriptAsync(
@@ -792,6 +792,15 @@ public sealed class ReaderController
         }
         catch { }
     }
+
+    /// <summary>
+    /// Extends the theme CSS with macOS Reader.swift parity tokens: 28px left/right gutter
+    /// aligned with the reader toolbar & subject, and a top hairline on the first message
+    /// so no separate bottom border is needed on the reader subject header.
+    /// </summary>
+    private static string BuildThemeCss(GraphiteTheme theme, ReadingSize textSize) =>
+        theme.ReaderThemeCss(textSize) +
+        " body { padding: 0 28px 40px; } .jolta-message:first-child { border-top: 1px solid var(--line2); }";
 
     public async Task SetZoomAsync(double zoom)
     {

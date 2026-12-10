@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -99,45 +101,15 @@ public sealed class KeyRouter
         // Ctrl shortcuts work even while text inputs or WebView2 have focus.
         if (ctrl && !alt)
         {
-            switch (e.Key)
+            if (TryTranslateCtrlShortcut(e.Key, shift) is { } ctrlCmd)
             {
-                case VirtualKey.K:
-                    return Dispatch(e, MailCommand.CommandPalette);
-                case VirtualKey.N when !shift:
-                    return Dispatch(e, MailCommand.NewMessage);
-                case VirtualKey.F:
-                    return Dispatch(e, MailCommand.Find);
-                case VirtualKey.U:
-                    return Dispatch(e, MailCommand.Unsubscribe);
-                case VirtualKey.J:
-                    return Dispatch(e, MailCommand.Summarize);
-                case VirtualKey.S when shift:
-                    return Dispatch(e, MailCommand.ToggleSidebar);
-                case VirtualKey.T when shift:
-                    return Dispatch(e, MailCommand.ToggleTheme);
-                case VirtualKey.Number1:
-                    return Dispatch(e, MailCommand.ModeMail);
-                case VirtualKey.Number2:
-                    return Dispatch(e, MailCommand.ModeCalendar);
-                case (VirtualKey)188: // OEM_COMMA (Ctrl+,)
-                    return Dispatch(e, MailCommand.OpenSettings);
-                case VirtualKey.Add:
-                case (VirtualKey)187: // OEM_PLUS ('=' / '+')
-                    return Dispatch(e, MailCommand.ZoomIn);
-                case VirtualKey.Subtract:
-                case (VirtualKey)189: // OEM_MINUS ('-')
-                    return Dispatch(e, MailCommand.ZoomOut);
-                case VirtualKey.Number0:
-                case VirtualKey.NumberPad0:
-                    return Dispatch(e, MailCommand.ZoomReset);
+                return Dispatch(e, ctrlCmd);
             }
             return false;
         }
 
-        if (alt) return false;
-
         // Escape always leaves text inputs / clears selection.
-        if (e.Key == VirtualKey.Escape)
+        if (!ctrl && !alt && e.Key == VirtualKey.Escape)
         {
             _prefix = null;
             return Dispatch(e, MailCommand.Escape);
@@ -149,6 +121,116 @@ public sealed class KeyRouter
             return false;
         }
 
+        char? typedChar = TryResolveTypedChar((uint)e.Key, ctrl, shift, alt);
+        if (TryTranslateUnmodifiedOrChord(e.Key, ctrl, shift, alt, typedChar, allowArrowNav: true, allowTabSection: true, out var cmd))
+        {
+            if (cmd is { } matched)
+            {
+                return Dispatch(e, matched);
+            }
+            e.Handled = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Resolves a Win32 keydown intercepted while the locked-down reader WebView2 owns focus.
+    /// Lets text-selection and clipboard shortcuts (Ctrl+C, Ctrl+A, arrow keys, Shift+arrows)
+    /// pass straight through to WebView2, while routing all Jolta shortcuts and `g` chords.
+    /// </summary>
+    public bool TryHandleWebViewKey(
+        VirtualKey key,
+        bool ctrl,
+        bool shift,
+        bool alt,
+        bool allowTabSection,
+        out MailCommand? command)
+    {
+        command = null;
+
+        if (ctrl && !alt)
+        {
+            if (TryTranslateCtrlShortcut(key, shift) is { } ctrlCmd)
+            {
+                _prefix = null;
+                command = ctrlCmd;
+                return true;
+            }
+            // Leave Ctrl+C, Ctrl+A, etc. for WebView2 selection & clipboard copy.
+            return false;
+        }
+
+        if (!ctrl && !alt && key == VirtualKey.Escape)
+        {
+            _prefix = null;
+            command = MailCommand.Escape;
+            return true;
+        }
+
+        char? typedChar = TryResolveTypedChar((uint)key, ctrl, shift, alt);
+        return TryTranslateUnmodifiedOrChord(
+            key,
+            ctrl,
+            shift,
+            alt,
+            typedChar,
+            allowArrowNav: false,
+            allowTabSection: allowTabSection,
+            out command);
+    }
+
+    private static MailCommand? TryTranslateCtrlShortcut(VirtualKey key, bool shift) => key switch
+    {
+        VirtualKey.K => MailCommand.CommandPalette,
+        VirtualKey.N when !shift => MailCommand.NewMessage,
+        VirtualKey.F => MailCommand.Find,
+        VirtualKey.U => MailCommand.Unsubscribe,
+        VirtualKey.J => MailCommand.Summarize,
+        VirtualKey.S when shift => MailCommand.ToggleSidebar,
+        VirtualKey.T when shift => MailCommand.ToggleTheme,
+        VirtualKey.Number1 => MailCommand.ModeMail,
+        VirtualKey.Number2 => MailCommand.ModeCalendar,
+        (VirtualKey)188 => MailCommand.OpenSettings, // OEM_COMMA (Ctrl+,)
+        VirtualKey.Add or (VirtualKey)187 => MailCommand.ZoomIn, // OEM_PLUS
+        VirtualKey.Subtract or (VirtualKey)189 => MailCommand.ZoomOut, // OEM_MINUS
+        VirtualKey.Number0 or VirtualKey.NumberPad0 => MailCommand.ZoomReset,
+        _ => null,
+    };
+
+    private bool TryTranslateUnmodifiedOrChord(
+        VirtualKey key,
+        bool ctrl,
+        bool shift,
+        bool alt,
+        char? typedChar,
+        bool allowArrowNav,
+        bool allowTabSection,
+        out MailCommand? command)
+    {
+        command = null;
+
+        // AltGr (Ctrl+Alt) can type `#` or `?` on international layouts (e.g. Belgian AZERTY);
+        // plain Alt shortcuts belong to Windows.
+        if (alt && !ctrl) return false;
+
+        if (typedChar is '#' or '!' or '?' or '/')
+        {
+            _prefix = null;
+            command = typedChar switch
+            {
+                '#' => MailCommand.Trash,
+                '!' => MailCommand.ToggleVip,
+                '?' => MailCommand.Help,
+                '/' => MailCommand.Search,
+                _ => null,
+            };
+            return command is not null;
+        }
+
+        if (ctrl || alt) return false;
+
         // Expire pending `g` chord after 1.5s.
         if (_prefix is not null && (DateTimeOffset.UtcNow - _prefixStarted).TotalSeconds > 1.5)
         {
@@ -159,7 +241,7 @@ public sealed class KeyRouter
         if (_prefix == "g")
         {
             _prefix = null;
-            MailCommand? chord = e.Key switch
+            command = key switch
             {
                 VirtualKey.I => MailCommand.GoInbox,
                 VirtualKey.S => MailCommand.GoStarred,
@@ -169,32 +251,31 @@ public sealed class KeyRouter
                 VirtualKey.E => MailCommand.GoArchive,
                 _ => null,
             };
-            if (chord is { } cmd) return Dispatch(e, cmd);
-            e.Handled = true;
             return true;
         }
 
         // Start a `g` chord.
-        if (e.Key == VirtualKey.G && !shift)
+        if (key == VirtualKey.G && !shift)
         {
             _prefix = "g";
             _prefixStarted = DateTimeOffset.UtcNow;
-            e.Handled = true;
             return true;
         }
 
         // Single-key commands (matching apple/Jolta/Keymap.swift).
-        MailCommand? single = e.Key switch
+        command = key switch
         {
             VirtualKey.J when shift => MailCommand.ExtendNext,
             VirtualKey.K when shift => MailCommand.ExtendPrevious,
-            VirtualKey.J or VirtualKey.Down => MailCommand.Next,
-            VirtualKey.K or VirtualKey.Up => MailCommand.Previous,
-            VirtualKey.Enter => MailCommand.Open,
+            VirtualKey.J => MailCommand.Next,
+            VirtualKey.K => MailCommand.Previous,
+            VirtualKey.Down when allowArrowNav && !shift => MailCommand.Next,
+            VirtualKey.Up when allowArrowNav && !shift => MailCommand.Previous,
+            VirtualKey.Enter when allowArrowNav => MailCommand.Open,
             VirtualKey.Space when shift => MailCommand.ScrollUp,
             VirtualKey.Space => MailCommand.ScrollDown,
-            VirtualKey.Tab when shift => MailCommand.PrevSection,
-            VirtualKey.Tab => MailCommand.NextSection,
+            VirtualKey.Tab when allowTabSection && shift => MailCommand.PrevSection,
+            VirtualKey.Tab when allowTabSection => MailCommand.NextSection,
             (VirtualKey)191 when shift => MailCommand.Help, // '?'
             (VirtualKey)191 => MailCommand.Search,          // '/'
             VirtualKey.Number3 when shift => MailCommand.Trash, // '#'
@@ -219,12 +300,7 @@ public sealed class KeyRouter
             _ => null,
         };
 
-        if (single is { } matched)
-        {
-            return Dispatch(e, matched);
-        }
-
-        return false;
+        return command is not null;
     }
 
     private bool Dispatch(KeyRoutedEventArgs e, MailCommand command)
@@ -239,4 +315,46 @@ public sealed class KeyRouter
 
     public static bool IsElementTextInput(object? focused) =>
         focused is TextBox or PasswordBox or RichEditBox or AutoSuggestBox;
+
+    /// <summary>
+    /// Non-destructively translates a virtual key + modifiers under the active keyboard layout
+    /// (flag 0x4 prevents mutating dead-key state on Windows 10 1607+).
+    /// </summary>
+    private static char? TryResolveTypedChar(uint vkCode, bool ctrl, bool shift, bool alt)
+    {
+        try
+        {
+            byte[] keyState = new byte[256];
+            if (shift) keyState[0x10] = 0x80; // VK_SHIFT
+            if (ctrl) keyState[0x11] = 0x80;  // VK_CONTROL
+            if (alt) keyState[0x12] = 0x80;   // VK_MENU
+
+            IntPtr layout = GetKeyboardLayout(0);
+            uint scanCode = MapVirtualKeyEx(vkCode, 0, layout);
+            var sb = new StringBuilder(4);
+            int written = ToUnicodeEx(vkCode, scanCode, keyState, sb, sb.Capacity, 0x0004, layout);
+            if (written == 1)
+            {
+                return sb[0];
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetKeyboardLayout(uint idThread);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern uint MapVirtualKeyEx(uint uCode, uint uMapType, IntPtr dwhkl);
+
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int ToUnicodeEx(
+        uint wVirtKey,
+        uint wScanCode,
+        byte[] lpKeyState,
+        [Out] StringBuilder pwszBuff,
+        int cchBuff,
+        uint wFlags,
+        IntPtr dwhkl);
 }

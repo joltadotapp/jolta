@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using Jolta.Accounts;
 using Jolta.Calendar;
 using Jolta.Compose;
@@ -11,9 +12,11 @@ using Jolta.Settings;
 using Jolta.State;
 using JoltaFFI;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
@@ -60,6 +63,7 @@ public sealed partial class MainWindow : Window
     private bool _accountsCollapsed;
     private long _renderSeq;
     private long? _renderedThreadId;
+    private int _lastRenderedHtmlLen;
     private readonly List<long> _unseenReplyIds = new();
     private Stopwatch? _lastOpenSw;
     private double _lastCoreMs;
@@ -67,6 +71,12 @@ public sealed partial class MainWindow : Window
     private string? _lastSidebarSignature;
     private string? _lastHeaderTabsSignature;
     private readonly List<string> _timings = new();
+
+    private IntPtr _mainHwnd;
+    private uint _currentProcessId;
+    private IntPtr _keyboardHookHandle;
+    private LowLevelKeyboardProc? _keyboardHookProc;
+    private RectInt32[] _lastPassthroughRects = [];
 
     public MainWindow()
     {
@@ -159,6 +169,8 @@ public sealed partial class MainWindow : Window
         RefreshSyncFooter();
         AwayStripControl.Reload();
         UpdateWorkspaceVisibility();
+        UpdateCalendarMeetingDot();
+        UpdateSearchBoxHints();
         ApplyTheme();
 
         if (_source.Count > 0)
@@ -170,10 +182,19 @@ public sealed partial class MainWindow : Window
             UpdateEmptyStates();
         }
 
+        RefreshReaderToolbarState();
+
         RootGrid.Loaded += OnRootLoaded;
+        RootGrid.LayoutUpdated += OnRootLayoutUpdated;
         Activated += OnWindowActivated;
         Closed += OnWindowClosed;
     }
+
+    public static Visibility ClipVisibilityForRow(ThreadRow row) =>
+        row.HasAttachments && row.Invitation is null ? Visibility.Visible : Visibility.Collapsed;
+
+    public static Visibility InvitationIconVisibilityForRow(ThreadRow row) =>
+        row.Invitation is not null ? Visibility.Visible : Visibility.Collapsed;
 
     private void StartPlatformIntegration()
     {
@@ -274,10 +295,12 @@ public sealed partial class MainWindow : Window
         };
         Model.PrefsChanged += () =>
         {
-            RefreshReaderReplyButtons();
+            RefreshReaderToolbarState();
             PersistPrefs();
         };
         ComposeControl.AsideChanged += RefreshDraftAsideBar;
+        CalendarModeControl.CalendarModel.TodayChanged += UpdateCalendarMeetingDot;
+        CalendarModeControl.CalendarModel.ClockTicked += UpdateCalendarMeetingDot;
 
         Model.PaletteRequested += OpenPalette;
         Model.SettingsRequested += OpenSettingsWindow;
@@ -400,9 +423,88 @@ public sealed partial class MainWindow : Window
     {
         Title = "Jolta";
         ExtendsContentIntoTitleBar = true;
-        SetTitleBar(TitleBarGrid);
+        SetTitleBar(TitleBarDragLayer);
+        _mainHwnd = WindowNative.GetWindowHandle(this);
+        _currentProcessId = (uint)Environment.ProcessId;
         AppWindow.Resize(new SizeInt32(_prefs.WindowWidth, _prefs.WindowHeight));
         AppWindow.Closing += OnAppWindowClosing;
+    }
+
+    private void OnRootLayoutUpdated(object? sender, object e)
+    {
+        UpdateTitleBarPassthroughRegions();
+    }
+
+    private void UpdateTitleBarPassthroughRegions()
+    {
+        if (RootGrid.XamlRoot is null) return;
+        double scale = RootGrid.XamlRoot.RasterizationScale;
+        if (scale <= 0) scale = 1.0;
+
+        var rects = new List<RectInt32>(8);
+        if (OverlayHostGrid.Visibility == Visibility.Visible)
+        {
+            int w = (int)Math.Ceiling(Math.Max(0, RootGrid.ActualWidth - 148) * scale);
+            int h = (int)Math.Ceiling(44 * scale);
+            if (w > 0 && h > 0) rects.Add(new RectInt32(0, 0, w, h));
+        }
+        else
+        {
+            TryAddPassthrough(rects, ModeSwitcherPanel, scale);
+            if (!Model.NeedsAccount && !_calendarMode)
+            {
+                TryAddPassthrough(rects, SortButton, scale);
+                TryAddPassthrough(rects, SearchBoxBorder, scale);
+                if (ReaderContentHost.Visibility == Visibility.Visible)
+                {
+                    TryAddPassthrough(rects, BackToListButton, scale);
+                    TryAddPassthrough(rects, ReaderToolbarActionsPanel, scale);
+                    TryAddPassthrough(rects, ReaderToolbarUtilitiesPanel, scale);
+                }
+            }
+        }
+
+        var next = rects.ToArray();
+        if (PassthroughEqual(_lastPassthroughRects, next)) return;
+        _lastPassthroughRects = next;
+
+        try
+        {
+            var nonClient = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+            nonClient.SetRegionRects(NonClientRegionKind.Passthrough, next);
+        }
+        catch { }
+    }
+
+    private static void TryAddPassthrough(List<RectInt32> rects, FrameworkElement element, double scale)
+    {
+        if (element.Visibility != Visibility.Visible || element.ActualWidth <= 0 || element.ActualHeight <= 0) return;
+        try
+        {
+            var pt = element.TransformToVisual(null).TransformPoint(default);
+            int x = (int)Math.Floor(pt.X * scale);
+            int y = (int)Math.Floor(pt.Y * scale);
+            int w = (int)Math.Ceiling(element.ActualWidth * scale);
+            int h = (int)Math.Ceiling(element.ActualHeight * scale);
+            if (w > 0 && h > 0 && y < (int)Math.Ceiling(48 * scale))
+            {
+                rects.Add(new RectInt32(x, y, w, h));
+            }
+        }
+        catch { }
+    }
+
+    private static bool PassthroughEqual(RectInt32[] a, RectInt32[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (a[i].X != b[i].X || a[i].Y != b[i].Y || a[i].Width != b[i].Width || a[i].Height != b[i].Height)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -562,15 +664,21 @@ public sealed partial class MainWindow : Window
         DayPanelDividerCol.Width = showDayPanel ? new GridLength(1) : new GridLength(0);
         DayPanelCol.Width = showDayPanel ? new GridLength(300) : new GridLength(0);
         DayPanelDivider.Visibility = showDayPanel ? Visibility.Visible : Visibility.Collapsed;
+        DayPanelHostGrid.Visibility = showDayPanel ? Visibility.Visible : Visibility.Collapsed;
         DayPanelControl.Visibility = showDayPanel ? Visibility.Visible : Visibility.Collapsed;
+
+        double listWidth;
+        double readerWidth;
+        bool showReaderInSingle = single && (_readerUpInSingleColumn || ComposeControl.IsOpen);
 
         if (single)
         {
-            bool showReader = _readerUpInSingleColumn || ComposeControl.IsOpen;
-            ListCol.Width = showReader ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            ListCol.Width = showReaderInSingle ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
             Divider2Col.Width = new GridLength(0);
-            ReaderCol.Width = showReader ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-            BackToListButton.Visibility = showReader && !ComposeControl.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+            ReaderCol.Width = showReaderInSingle ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            BackToListButton.Visibility = showReaderInSingle && !ComposeControl.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+            listWidth = showReaderInSingle ? 0 : width;
+            readerWidth = showReaderInSingle ? width : 0;
         }
         else
         {
@@ -583,7 +691,70 @@ public sealed partial class MainWindow : Window
             Divider2Col.Width = new GridLength(5);
             ReaderCol.Width = new GridLength(1, GridUnitType.Star);
             BackToListButton.Visibility = Visibility.Collapsed;
+            listWidth = clampedList;
+            readerWidth = Math.Max(0, width - sideW - panelW - 5 - clampedList);
         }
+
+        // Align 44px column headers with ModeSwitcher (left) and Windows caption buttons (right 148px).
+        double listLeftPad = showSidebar ? 28 : 82;
+        double listRightPad = single && !showReaderInSingle ? 148 : 20;
+        ListHeaderGrid.Padding = new Thickness(listLeftPad, 0, listRightPad, 0);
+
+        double readerLeftPad = single && showReaderInSingle ? 82 : 21;
+        double readerRightPad = showDayPanel ? 16 : 148;
+        ReaderToolbarGrid.Padding = new Thickness(readerLeftPad, 0, readerRightPad, 0);
+
+        UpdateModeSwitcherPlacement(showSidebar);
+        UpdateListHeaderAndFooterResponsiveness(listWidth > 0 ? listWidth : ListPaneGrid.ActualWidth);
+        RefreshReaderToolbarState(readerWidth > 0 ? readerWidth : ReaderPaneGrid.ActualWidth);
+        UpdateTitleBarPassthroughRegions();
+    }
+
+    private void UpdateModeSwitcherPlacement(bool? showSidebarOverride = null)
+    {
+        if (Model.NeedsAccount)
+        {
+            ModeSwitcherPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ModeSwitcherPanel.Visibility = Visibility.Visible;
+        if (_calendarMode)
+        {
+            ModeSwitcherPanel.Margin = new Thickness(148, 0, 0, 0);
+        }
+        else
+        {
+            bool showSidebar = showSidebarOverride ?? (!_singleColumn && _sidebarFits && !Model.SidebarCollapsed);
+            ModeSwitcherPanel.Margin = showSidebar ? new Thickness(148, 0, 0, 0) : new Thickness(14, 0, 0, 0);
+        }
+    }
+
+    private void OnListPaneSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateListHeaderAndFooterResponsiveness(e.NewSize.Width);
+    }
+
+    private void UpdateListHeaderAndFooterResponsiveness(double listWidth)
+    {
+        if (listWidth <= 0) return;
+
+        double available = listWidth - ListHeaderGrid.Padding.Left - ListHeaderGrid.Padding.Right;
+        ListUnreadText.Visibility = !string.IsNullOrEmpty(ListUnreadText.Text) && available >= 320
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        SortButton.Visibility = available >= 250 ? Visibility.Visible : Visibility.Collapsed;
+        SearchBoxBorder.Width = available < 270 ? 124 : available < 340 ? 150 : 176;
+
+        bool wideFooter = listWidth >= 430;
+        KeyFooterReplyHint.Visibility = wideFooter ? Visibility.Visible : Visibility.Collapsed;
+        KeyFooterUndoHint.Visibility = wideFooter ? Visibility.Visible : Visibility.Collapsed;
+        TabStripHintPanel.Visibility = listWidth >= 360 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnReaderPaneSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        RefreshReaderToolbarState(e.NewSize.Width);
     }
 
     private void OnListResizerPointerEntered(object sender, PointerRoutedEventArgs e)
@@ -659,7 +830,10 @@ public sealed partial class MainWindow : Window
         if (_calendarMode == calendar) return;
         _calendarMode = calendar;
         UpdateWorkspaceVisibility();
+        UpdateModeSwitcherPlacement();
+        UpdateCalendarMeetingDot();
         StyleModeButtons();
+        UpdateTitleBarPassthroughRegions();
         if (calendar)
         {
             CalendarModeControl.CalendarModel.Refresh();
@@ -668,6 +842,24 @@ public sealed partial class MainWindow : Window
         {
             ThreadListView.Focus(FocusState.Programmatic);
         }
+    }
+
+    private NextMeetingRecord? GetMeetingSoon()
+    {
+        if (_calendarMode) return null;
+        if (CalendarModeControl.CalendarModel.NextMeeting is not { } next) return null;
+        long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        return next.Start - 5 * 60 <= nowUnix && nowUnix < next.End ? next : null;
+    }
+
+    private void UpdateCalendarMeetingDot()
+    {
+        bool showDot = GetMeetingSoon() is not null;
+        CalendarMeetingDot.Fill = ThemeStore.Active.AccentBrush;
+        CalendarMeetingDot.Visibility = showDot ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(
+            CalendarModeButton,
+            showDot ? "Calendar (Ctrl+2), a meeting is starting" : "Calendar (Ctrl+2)");
     }
 
     private void ToggleDayPanel()
@@ -685,7 +877,9 @@ public sealed partial class MainWindow : Window
     private void UpdateWorkspaceVisibility()
     {
         bool needsAccount = Model.NeedsAccount;
+        WelcomeWorkspaceGrid.Visibility = needsAccount ? Visibility.Visible : Visibility.Collapsed;
         WelcomeControl.Visibility = needsAccount ? Visibility.Visible : Visibility.Collapsed;
+        CalendarWorkspaceGrid.Visibility = !needsAccount && _calendarMode ? Visibility.Visible : Visibility.Collapsed;
         CalendarModeControl.Visibility = !needsAccount && _calendarMode ? Visibility.Visible : Visibility.Collapsed;
         MailWorkspaceGrid.Visibility = !needsAccount && !_calendarMode ? Visibility.Visible : Visibility.Collapsed;
 
@@ -700,6 +894,8 @@ public sealed partial class MainWindow : Window
             Model.Accounts.Count > 0;
 
         InboxZeroControl.Visibility = isInboxZero ? Visibility.Visible : Visibility.Collapsed;
+        UpdateModeSwitcherPlacement();
+        UpdateTitleBarPassthroughRegions();
     }
 
     private void OpenPalette(string mode)
@@ -914,13 +1110,94 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void RefreshReaderReplyButtons()
+    private void RefreshReaderToolbarState(double? readerWidthOverride = null)
     {
+        var t = ThemeStore.Active;
+        bool hasContext = Model.OpenThread is not null || Model.IsMultiSelection;
+        ReaderToolbarActionsPanel.Visibility = hasContext ? Visibility.Visible : Visibility.Collapsed;
+
+        bool unread = (Model.CursorRow?.UnreadCount ?? 0) > 0;
+        ReaderReadIcon.Text = unread ? "\uE8C3" : "\uE715";
+        ReaderReadLabel.Text = unread ? "Read" : "Unread";
+        ToolTipService.SetToolTip(ReaderReadButton, unread ? "Mark as Read (U)" : "Mark as Unread (U)");
+        AutomationProperties.SetName(ReaderReadButton, unread ? "Mark as Read" : "Mark as Unread");
+
+        bool starred = Model.CursorRow?.Flagged == true;
+        ReaderStarIcon.Text = starred ? "\uE735" : "\uE734";
+        ReaderStarIcon.Foreground = starred ? t.StarBrush : t.Text2Brush;
+        ReaderStarLabel.Text = starred ? "Unstar" : "Star";
+        ToolTipService.SetToolTip(ReaderStarButton, starred ? "Unstar (S)" : "Star (S)");
+        AutomationProperties.SetName(ReaderStarButton, starred ? "Unstar" : "Star");
+
+        bool singleThread = !Model.IsMultiSelection;
+        ReaderToolbarSep.Visibility = singleThread ? Visibility.Visible : Visibility.Collapsed;
+        ReaderReplyButton.Visibility = singleThread ? Visibility.Visible : Visibility.Collapsed;
+        ReaderForwardButton.Visibility = singleThread ? Visibility.Visible : Visibility.Collapsed;
+
         bool defaultAll = Model.DefaultReplyMode == DefaultReplyMode.ReplyAll;
-        ReaderReplyButton.Content = defaultAll ? "Reply All (R)" : "Reply (R)";
+        ReaderReplyIcon.Text = defaultAll ? "\uE8C2" : "\uE97A";
+        ReaderReplyLabel.Text = defaultAll ? "Reply All" : "Reply";
         ToolTipService.SetToolTip(
             ReaderReplyButton,
             defaultAll ? "Reply to all (R) · Shift+R for sender only" : "Reply to sender (R) · Shift+R for Reply All");
+        AutomationProperties.SetName(ReaderReplyButton, defaultAll ? "Reply All" : "Reply");
+
+        // Responsive macOS ReaderColumn.toolbar shedding:
+        // reply titles -> position -> K/J -> triage titles.
+        double readerWidth = readerWidthOverride ?? (ReaderPaneGrid.ActualWidth > 0 ? ReaderPaneGrid.ActualWidth : 640);
+        double avail = readerWidth - ReaderToolbarGrid.Padding.Left - ReaderToolbarGrid.Padding.Right;
+
+        bool showTriageTitles;
+        bool showReplyTitles;
+        bool showPosition;
+        bool showJK;
+        if (avail >= 740)
+        {
+            (showTriageTitles, showReplyTitles, showPosition, showJK) = (true, true, true, true);
+        }
+        else if (avail >= 630)
+        {
+            (showTriageTitles, showReplyTitles, showPosition, showJK) = (true, false, true, true);
+        }
+        else if (avail >= 560)
+        {
+            (showTriageTitles, showReplyTitles, showPosition, showJK) = (true, false, false, true);
+        }
+        else if (avail >= 500)
+        {
+            (showTriageTitles, showReplyTitles, showPosition, showJK) = (true, false, false, false);
+        }
+        else if (avail >= 390)
+        {
+            (showTriageTitles, showReplyTitles, showPosition, showJK) = (false, false, true, true);
+        }
+        else
+        {
+            (showTriageTitles, showReplyTitles, showPosition, showJK) = (false, false, false, false);
+        }
+
+        var triageVis = showTriageTitles ? Visibility.Visible : Visibility.Collapsed;
+        ReaderArchiveLabel.Visibility = triageVis;
+        ReaderTrashLabel.Visibility = triageVis;
+        ReaderReadLabel.Visibility = triageVis;
+        ReaderStarLabel.Visibility = triageVis;
+
+        var replyVis = showReplyTitles ? Visibility.Visible : Visibility.Collapsed;
+        ReaderReplyLabel.Visibility = replyVis;
+        ReaderForwardLabel.Visibility = replyVis;
+
+        bool hasPosition = showPosition && _source.Count > 0 && _focusedIndex >= 0 && !Model.IsMultiSelection;
+        ReaderPositionText.Text = hasPosition ? $"{_focusedIndex + 1} of {_source.Count:N0}" : "";
+        ReaderPositionText.Visibility = hasPosition ? Visibility.Visible : Visibility.Collapsed;
+
+        bool hasJK = showJK && Model.OpenThread is not null;
+        ReaderNavKeysPanel.Visibility = hasJK ? Visibility.Visible : Visibility.Collapsed;
+
+        ReaderUtilitiesSep.Visibility = (hasPosition || hasJK || ReaderZoomBadge.Visibility == Visibility.Visible)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        UpdateTitleBarPassthroughRegions();
     }
 
     private void OnReaderPanePointerMoved(object sender, PointerRoutedEventArgs e)
@@ -1114,16 +1391,40 @@ public sealed partial class MainWindow : Window
 
     // MARK: - Theme
 
+    private static void StyleQuietButton(Button btn, GraphiteTheme t, bool active = false, bool muted = false)
+    {
+        btn.Background = active ? t.FocusFillBrush : t.TransparentBrush;
+        btn.BorderBrush = t.TransparentBrush;
+        btn.BorderThickness = new Thickness(0);
+        btn.Foreground = active ? t.TextBrush : (muted ? t.Text3Brush : t.Text2Brush);
+        btn.Resources["ButtonBackgroundPointerOver"] = active ? t.FocusFillBrush : t.HoverFillBrush;
+        btn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
+        btn.Resources["ButtonForegroundPointerOver"] = t.TextBrush;
+        btn.Resources["ButtonForegroundPressed"] = t.TextBrush;
+        btn.Resources["ButtonBorderBrushPointerOver"] = t.TransparentBrush;
+        btn.Resources["ButtonBorderBrushPressed"] = t.TransparentBrush;
+    }
+
+    private static void StyleSecondaryButton(Button btn, GraphiteTheme t)
+    {
+        btn.Background = t.KbdBrush;
+        btn.BorderBrush = t.LineBrush;
+        btn.Foreground = t.TextBrush;
+        btn.Resources["ButtonBackgroundPointerOver"] = t.FocusFillBrush;
+        btn.Resources["ButtonBackgroundPressed"] = t.FocusFillBrush;
+        btn.Resources["ButtonForegroundPointerOver"] = t.TextBrush;
+        btn.Resources["ButtonForegroundPressed"] = t.TextBrush;
+        btn.Resources["ButtonBorderBrushPointerOver"] = t.LineBrush;
+        btn.Resources["ButtonBorderBrushPressed"] = t.LineBrush;
+    }
+
     private void StyleModeButtons()
     {
         var t = ThemeStore.Active;
-        MailModeButton.Background = !_calendarMode ? t.FocusFillBrush : t.TransparentBrush;
-        MailModeButton.Foreground = !_calendarMode ? t.TextBrush : t.Text3Brush;
-        CalendarModeButton.Background = _calendarMode ? t.FocusFillBrush : t.TransparentBrush;
-        CalendarModeButton.Foreground = _calendarMode ? t.TextBrush : t.Text3Brush;
-        DayPanelButton.Background = _showsDayPanel ? t.FocusFillBrush : t.RaiseBrush;
-        DayPanelButton.BorderBrush = _showsDayPanel ? t.AccentBrush : t.LineBrush;
-        DayPanelButton.Foreground = _showsDayPanel ? t.TextBrush : t.Text2Brush;
+        StyleQuietButton(MailModeButton, t, active: !_calendarMode, muted: true);
+        StyleQuietButton(CalendarModeButton, t, active: _calendarMode, muted: true);
+        StyleQuietButton(DayPanelButton, t, active: _showsDayPanel, muted: false);
+        UpdateCalendarMeetingDot();
     }
 
     private void ApplyTheme()
@@ -1133,80 +1434,86 @@ public sealed partial class MainWindow : Window
         RootGrid.RequestedTheme = t.IsDark ? ElementTheme.Dark : ElementTheme.Light;
         RootGrid.Background = t.BgBrush;
 
-        TitleBarGrid.Background = t.SideBrush;
-        TitleBarGrid.BorderBrush = t.LineBrush;
         WordmarkText.Foreground = t.TextBrush;
-        CountBadge.Foreground = t.Text3Brush;
+        CalendarWordmarkText.Foreground = t.TextBrush;
+        WelcomeWordmarkText.Foreground = t.TextBrush;
+        CalendarTopBarGrid.Background = t.SideBrush;
+        CalendarTopBarGrid.BorderBrush = t.Line2Brush;
+        WelcomeTopBarGrid.Background = t.BgBrush;
 
-        SearchBox.Background = t.RaiseBrush;
-        SearchBox.BorderBrush = t.LineBrush;
+        SearchBoxBorder.Background = t.RaiseBrush;
+        SearchBoxBorder.BorderBrush = SearchBox.FocusState != FocusState.Unfocused ? t.AccentBrush : t.LineBrush;
+        SearchIconGlyph.Foreground = t.Text3Brush;
         SearchBox.Foreground = t.TextBrush;
-        SearchBox.Resources["TextControlBorderBrushFocused"] = t.AccentBrush;
+        SearchBox.Resources["TextControlForegroundPlaceholder"] = t.Text3Brush;
+        StyleQuietButton(SearchClearButton, t, muted: true);
 
-        ThemeButton.Content = t.IsDark ? "Light" : "Dark";
-        foreach (var btn in new[] { ComposeButton, PaletteButton, ThemeButton, SettingsButton, BackToListButton })
+        foreach (var btn in new[]
         {
-            btn.Background = t.RaiseBrush;
-            btn.BorderBrush = t.LineBrush;
-            btn.Foreground = t.Text2Brush;
+            BackToListButton,
+            ReaderArchiveButton, ReaderTrashButton, ReaderReadButton, ReaderStarButton,
+            ReaderReplyButton, ReaderForwardButton,
+            ComposeButton, SettingsButton,
+            UnsubscribeButton, AlwaysLoadImagesButton,
+            ToastUndoButton, ToastReviewButton,
+            DraftAsideDiscardButton,
+        })
+        {
+            StyleQuietButton(btn, t);
         }
+        StyleQuietButton(SortButton, t, muted: true);
         StyleModeButtons();
 
         SidebarGrid.Background = t.SideBrush;
+        SidebarHeaderGrid.Background = t.SideBrush;
         SyncFooterGrid.Background = t.SideBrush;
         SyncFooterGrid.BorderBrush = t.Line2Brush;
-        SyncRetryButton.Background = t.RaiseBrush;
-        SyncRetryButton.BorderBrush = t.LineBrush;
-        SyncRetryButton.Foreground = t.Text2Brush;
+        StyleSecondaryButton(SyncRetryButton, t);
 
-        Divider1.Background = t.LineBrush;
-        Divider2.Background = _draggingResizer ? t.AccentBrush : t.LineBrush;
-        DayPanelDivider.Background = t.LineBrush;
+        Divider1.Background = t.Line2Brush;
+        Divider2.Background = _draggingResizer ? t.AccentBrush : t.Line2Brush;
+        DayPanelDivider.Background = t.Line2Brush;
+        DayPanelCaptionSpacer.Background = t.SideBrush;
+        DayPanelCaptionSpacer.BorderBrush = t.Line2Brush;
 
         ListPaneGrid.Background = t.BgBrush;
         ListHeaderGrid.Background = t.BgBrush;
         ListHeaderGrid.BorderBrush = t.Line2Brush;
         ListTitleText.Foreground = t.TextBrush;
         ListUnreadText.Foreground = t.Text3Brush;
-        SortButton.Background = t.RaiseBrush;
-        SortButton.BorderBrush = t.LineBrush;
-        SortButton.Foreground = t.Text2Brush;
+        SortLabelText.Foreground = t.Text3Brush;
+        SortArrowText.Foreground = t.Text3Brush;
 
         TabStripGrid.Background = t.BgBrush;
         TabStripGrid.BorderBrush = t.Line2Brush;
         TabStripHint.Foreground = t.Text3Brush;
 
-        ListEmptyTitle.Foreground = t.Text2Brush;
+        KeyFooterGrid.Background = t.BgBrush;
+        KeyFooterGrid.BorderBrush = t.Line2Brush;
+        KeyFooterMoveText.Foreground = t.Text3Brush;
+        KeyFooterArchiveText.Foreground = t.Text3Brush;
+        KeyFooterReplyText.Foreground = t.Text3Brush;
+        KeyFooterUndoText.Foreground = t.Text3Brush;
+        KeyFooterCommandsText.Foreground = t.Text3Brush;
+
+        ListEmptyTitle.Foreground = t.Text3Brush;
         ListEmptySub.Foreground = t.Text3Brush;
 
         ToastBanner.Background = t.RaiseBrush;
         ToastBanner.BorderBrush = t.LineBrush;
         ToastText.Foreground = t.TextBrush;
-        ToastUndoButton.Background = t.BgBrush;
-        ToastUndoButton.BorderBrush = t.AccentBrush;
-        ToastUndoButton.Foreground = t.AccentTextBrush;
-        ToastReviewButton.Background = t.BgBrush;
-        ToastReviewButton.BorderBrush = t.AccentBrush;
-        ToastReviewButton.Foreground = t.AccentTextBrush;
 
         ReaderPaneGrid.Background = t.ReaderBrush;
-        ReaderHeaderGrid.Background = t.ReaderBrush;
-        ReaderHeaderGrid.BorderBrush = t.Line2Brush;
-        ReaderSubjectText.Foreground = t.TextBrush;
-        ReaderMetaText.Foreground = t.Text3Brush;
+        ReaderToolbarGrid.Background = t.ReaderBrush;
+        ReaderToolbarGrid.BorderBrush = t.Line2Brush;
+        ReaderToolbarSep.Background = t.LineBrush;
+        ReaderUtilitiesSep.Background = t.LineBrush;
+        ReaderPositionText.Foreground = t.Text3Brush;
         ReaderZoomBadge.Foreground = t.AccentTextBrush;
-        ReaderMsgCountText.Foreground = t.Text3Brush;
 
-        UnsubscribeButton.Background = t.RaiseBrush;
-        UnsubscribeButton.BorderBrush = t.LineBrush;
-        UnsubscribeButton.Foreground = t.Text2Brush;
-        foreach (var btn in new[] { ReaderReplyButton, ReaderForwardButton, DraftAsideResumeButton })
-        {
-            btn.Background = t.RaiseBrush;
-            btn.BorderBrush = t.LineBrush;
-            btn.Foreground = t.TextBrush;
-        }
-        RefreshReaderReplyButtons();
+        ReaderHeaderGrid.Background = t.ReaderBrush;
+        ReaderSubjectText.Foreground = t.TextBrush;
+        ReaderMsgCountText.Foreground = t.Text3Brush;
 
         LinkPreviewBar.Background = t.RaiseBrush;
         LinkPreviewBar.BorderBrush = t.LineBrush;
@@ -1215,15 +1522,11 @@ public sealed partial class MainWindow : Window
         DraftAsideBar.BorderBrush = t.Line2Brush;
         DraftAsideIcon.Foreground = t.Text3Brush;
         DraftAsideSubjectText.Foreground = t.Text2Brush;
-        DraftAsideDiscardButton.Background = t.TransparentBrush;
-        DraftAsideDiscardButton.Foreground = t.Text3Brush;
+        StyleSecondaryButton(DraftAsideResumeButton, t);
 
+        RemoteImagesIcon.Foreground = t.Text3Brush;
         RemoteImagesText.Foreground = t.Text2Brush;
-        LoadImagesButton.Background = t.RaiseBrush;
-        LoadImagesButton.BorderBrush = t.LineBrush;
-        LoadImagesButton.Foreground = t.TextBrush;
-        AlwaysLoadImagesButton.Background = t.TransparentBrush;
-        AlwaysLoadImagesButton.Foreground = t.Text2Brush;
+        StyleSecondaryButton(LoadImagesButton, t);
 
         FindBar.Background = t.RaiseBrush;
         FindBar.BorderBrush = t.LineBrush;
@@ -1234,24 +1537,19 @@ public sealed partial class MainWindow : Window
         FindStatusText.Foreground = t.Text3Brush;
         foreach (var btn in new[] { FindPrevButton, FindNextButton, FindCloseButton })
         {
-            btn.Background = t.BgBrush;
-            btn.BorderBrush = t.LineBrush;
-            btn.Foreground = t.Text2Brush;
+            StyleSecondaryButton(btn, t);
         }
 
         NewRepliesPillButton.Background = t.TextBrush;
         NewRepliesPillButton.Foreground = t.BgBrush;
 
-        ReaderEmptyTitle.Foreground = t.Text2Brush;
-        ReaderEmptySub.Foreground = t.Text3Brush;
-        ReaderRetryButton.Background = t.RaiseBrush;
-        ReaderRetryButton.BorderBrush = t.LineBrush;
-        ReaderRetryButton.Foreground = t.TextBrush;
+        ReaderEmptyTitle.Foreground = Model.OpenFailure is not null || Model.IsMultiSelection ? t.Text2Brush : t.Text3Brush;
+        ReaderEmptySub.Foreground = Model.OpenFailure is not null ? t.DangerTextBrush : t.Text3Brush;
+        ReaderEmptyKeyHintText.Foreground = t.Text3Brush;
+        StyleSecondaryButton(ReaderRetryButton, t);
 
-        FooterGrid.Background = t.SideBrush;
-        FooterGrid.BorderBrush = t.LineBrush;
-        FooterHints.Foreground = t.Text3Brush;
-        FooterStats.Foreground = t.Text3Brush;
+        KeyCapControl.ApplyThemeRecursive(RootGrid, t);
+        RefreshReaderToolbarState();
 
         var titleBar = AppWindow.TitleBar;
         titleBar.ButtonBackgroundColor = Colors.Transparent;
@@ -1712,7 +2010,6 @@ public sealed partial class MainWindow : Window
         string sigStr = sig.ToString();
         if (sigStr == _lastHeaderTabsSignature)
         {
-            UpdateCountBadge();
             return;
         }
         _lastHeaderTabsSignature = sigStr;
@@ -1720,20 +2017,19 @@ public sealed partial class MainWindow : Window
         ListTitleText.Text = searching ? "Search" : Model.Source.Title;
         ListUnreadText.Text = unread > 0 ? $"{unread:N0} unread" : "";
 
-        string dir = Model.Sort.Reversed ? "↑" : "↓";
-        string keyLabel = Model.Sort.Key switch
+        SortLabelText.Text = Model.Sort.Key switch
         {
             SortKey.Sender => "Sender",
             SortKey.Subject => "Subject",
             _ => "Date",
         };
-        SortButton.Content = $"{keyLabel} {dir}";
+        SortArrowText.Text = Model.Sort.Reversed ? "↑" : "↓";
 
         TabStripTabs.Children.Clear();
         if (Model.ShowsSections)
         {
             TabStripGrid.Visibility = Visibility.Visible;
-            TabStripHint.Text = "Tab next";
+            TabStripHint.Text = "next";
             TabStripTabs.Children.Add(MakeStripTab(
                 name: "Everything",
                 unread: Model.UnreadCount("in:inbox"),
@@ -1753,7 +2049,7 @@ public sealed partial class MainWindow : Window
         else if (Model.ShowsSearchScope)
         {
             TabStripGrid.Visibility = Visibility.Visible;
-            TabStripHint.Text = "Tab switch";
+            TabStripHint.Text = "switch";
             var q = Model.SearchText.Trim();
             TabStripTabs.Children.Add(MakeStripTab(
                 name: "All mail",
@@ -1771,43 +2067,99 @@ public sealed partial class MainWindow : Window
             TabStripGrid.Visibility = Visibility.Collapsed;
         }
 
-        UpdateCountBadge();
+        // Avoid double hairline when TabStripGrid draws its own bottom divider.
+        ListHeaderGrid.BorderThickness = TabStripGrid.Visibility == Visibility.Visible
+            ? new Thickness(0)
+            : new Thickness(0, 0, 0, 1);
+
+        UpdateListHeaderAndFooterResponsiveness(ListPaneGrid.ActualWidth);
     }
 
     private Button MakeStripTab(string name, int unread, bool selected, Action onClick)
     {
         var t = ThemeStore.Active;
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
-        panel.Children.Add(new TextBlock
+        var root = new Grid();
+
+        // Hover pill behind text, clear of the bottom underline (matching macOS SectionTab).
+        var hoverPill = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Background = t.TransparentBrush,
+            Margin = new Thickness(2, 2, 2, 5),
+            IsHitTestVisible = false,
+        };
+        root.Children.Add(hoverPill);
+
+        var contentGrid = new Grid
+        {
+            Margin = new Thickness(9, 0, 9, 0),
+        };
+
+        var labelPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            Margin = new Thickness(0, 6, 0, 8),
+        };
+        var nameBlock = new TextBlock
         {
             Text = name,
-            FontSize = 12,
-            FontWeight = selected ? Microsoft.UI.Text.FontWeights.Medium : Microsoft.UI.Text.FontWeights.Normal,
+            FontSize = 13,
+            FontWeight = selected ? FontWeights.Medium : FontWeights.Normal,
             Foreground = selected ? t.TextBrush : t.Text3Brush,
-        });
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        labelPanel.Children.Add(nameBlock);
         if (unread > 0)
         {
-            panel.Children.Add(new TextBlock
+            labelPanel.Children.Add(new TextBlock
             {
                 Text = unread.ToString("N0"),
-                FontSize = 10.5,
-                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 12,
                 Foreground = t.Text3Brush,
                 VerticalAlignment = VerticalAlignment.Center,
             });
         }
+        contentGrid.Children.Add(labelPanel);
+
+        var underline = new Border
+        {
+            Height = 1.5,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Background = selected ? t.Text2Brush : t.TransparentBrush,
+            IsHitTestVisible = false,
+        };
+        contentGrid.Children.Add(underline);
+        root.Children.Add(contentGrid);
 
         var btn = new Button
         {
-            Content = panel,
-            Height = 26,
-            Padding = new Thickness(9, 0, 9, 0),
-            CornerRadius = new CornerRadius(5),
-            BorderThickness = new Thickness(0, 0, 0, selected ? 2 : 0),
-            BorderBrush = selected ? t.Text2Brush : t.TransparentBrush,
-            Background = selected ? t.FocusFillBrush : t.TransparentBrush,
+            Content = root,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            BorderThickness = new Thickness(0),
+            Background = t.TransparentBrush,
             IsTabStop = false,
         };
+        btn.Resources["ButtonBackgroundPointerOver"] = t.TransparentBrush;
+        btn.Resources["ButtonBackgroundPressed"] = t.TransparentBrush;
+        btn.Resources["ButtonBorderBrushPointerOver"] = t.TransparentBrush;
+        btn.Resources["ButtonBorderBrushPressed"] = t.TransparentBrush;
+
+        if (!selected)
+        {
+            btn.PointerEntered += (_, _) =>
+            {
+                hoverPill.Background = t.HoverFillBrush;
+                nameBlock.Foreground = t.Text2Brush;
+            };
+            btn.PointerExited += (_, _) =>
+            {
+                hoverPill.Background = t.TransparentBrush;
+                nameBlock.Foreground = t.Text3Brush;
+            };
+        }
+
         btn.Click += (_, _) =>
         {
             onClick();
@@ -1826,7 +2178,6 @@ public sealed partial class MainWindow : Window
         var scrollViewer = !fullReset ? FindDescendant<ScrollViewer>(ThreadListView) : null;
         double savedScrollY = scrollViewer?.VerticalOffset ?? 0;
 
-        var sw = Stopwatch.StartNew();
         bool didReset;
         if (fullReset)
         {
@@ -1837,7 +2188,6 @@ public sealed partial class MainWindow : Window
         {
             didReset = _source.RefreshInPlace();
         }
-        sw.Stop();
         Model.ListCount = _source.Count;
 
         RefreshListHeaderAndTabs();
@@ -1849,7 +2199,7 @@ public sealed partial class MainWindow : Window
             _focusedIndex = -1;
             _source.ClearPicked();
             Model.CloseThread();
-            FooterStats.Text = $"0 threads · {sw.Elapsed.TotalMilliseconds:F1} ms";
+            RefreshReaderToolbarState();
             return;
         }
 
@@ -1891,7 +2241,7 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        FooterStats.Text = $"{_source.Count:N0} threads · {sw.Elapsed.TotalMilliseconds:F1} ms";
+        RefreshReaderToolbarState();
     }
 
     private void UpdateEmptyStates()
@@ -1901,20 +2251,26 @@ public sealed partial class MainWindow : Window
         if (empty)
         {
             bool searching = !string.IsNullOrWhiteSpace(Model.SearchText);
-            ListEmptyTitle.Text = searching ? "No matching conversations" : $"Nothing in {Model.Source.Title}";
-            ListEmptySub.Text = searching ? "Try a different query or press Tab to change scope" : "Press / to search all mail";
+            ListEmptyTitle.Text = searching ? $"No matches for \u201c{Model.SearchText.Trim()}\u201d" : "No conversations";
+            ListEmptySub.Text = searching && IsNaturalLanguageSearch(Model.SearchText)
+                ? "Press Ctrl+J in the search field to search with AI."
+                : "";
+            ListEmptySub.Visibility = string.IsNullOrEmpty(ListEmptySub.Text) ? Visibility.Collapsed : Visibility.Visible;
         }
-    }
 
-    private void UpdateCountBadge()
-    {
-        CountBadge.Text = $"{_source.Count:N0} threads";
+        if (Model.OpenThread is null && !Model.IsMultiSelection && Model.OpenFailure is null)
+        {
+            ReaderEmptyState.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     // MARK: - Lifecycle & Benchmarks
 
     private async void OnRootLoaded(object sender, RoutedEventArgs e)
     {
+        InstallWebViewKeyboardHook();
+        UpdateTitleBarPassthroughRegions();
+
         if (!Model.NeedsAccount)
         {
             ThreadListView.Focus(FocusState.Programmatic);
@@ -1930,8 +2286,6 @@ public sealed partial class MainWindow : Window
                 var managedMs = Program.LaunchClock.Elapsed.TotalMilliseconds;
                 var wallMs = (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds;
                 RecordTiming($"launch_to_first_rows wall_ms={wallMs:F1} managed_ms={managedMs:F1} threads={_source.Count} pages_fetched={_source.PagesFetched}");
-                FooterStats.Text = $"launch {wallMs:F0} ms";
-                UpdateCountBadge();
             };
             CompositionTarget.Rendering += onFrame;
         }
@@ -1949,7 +2303,7 @@ public sealed partial class MainWindow : Window
             {
                 await Task.Delay(2000);
                 var status = _reader.LastLoadSucceeded ? "finished" : "failed";
-                var summary = $"{status} html_chars={ReaderMetaText.Text} blocked={_reader.BlockedRequestCount} cid_served={_reader.CidServedCount}";
+                var summary = $"{status} html_chars={_lastRenderedHtmlLen} blocked={_reader.BlockedRequestCount} cid_served={_reader.CidServedCount}";
                 RecordTiming($"leak_check={summary}");
                 FlushTimings();
                 await File.WriteAllTextAsync(opts.LeakCheckDonePath, summary + Environment.NewLine);
@@ -2011,7 +2365,7 @@ public sealed partial class MainWindow : Window
                 _ = OpenFocusedThreadAsync();
             }
         }
-        UpdateCountBadge();
+        RefreshReaderToolbarState();
     }
 
     private async Task OpenFocusedThreadAsync()
@@ -2053,6 +2407,7 @@ public sealed partial class MainWindow : Window
     private async Task RenderOpenThreadAsync()
     {
         long seq = Interlocked.Increment(ref _renderSeq);
+        var t = ThemeStore.Active;
 
         if (Model.IsMultiSelection)
         {
@@ -2063,15 +2418,19 @@ public sealed partial class MainWindow : Window
             HoldsLineControl.RefreshForThread(null);
             RsvpPopoverControl.Dismiss();
 
+            ReaderHeaderGrid.Visibility = Visibility.Collapsed;
             ReaderWebView.Visibility = Visibility.Collapsed;
             ReaderEmptyState.Visibility = Visibility.Visible;
+            ReaderEmptyKeyHintRow.Visibility = Visibility.Collapsed;
             ReaderRetryButton.Visibility = Visibility.Collapsed;
-            ReaderSubMetaRow.Visibility = Visibility.Collapsed;
-            RemoteImagesBanner.Visibility = Visibility.Collapsed;
-            ReaderSubjectText.Text = $"{Model.SelectedThreadIds.Count} conversations selected";
-            ReaderMetaText.Text = "";
+            ReaderEmptyTitle.FontSize = 15;
+            ReaderEmptyTitle.FontWeight = FontWeights.Medium;
+            ReaderEmptyTitle.Foreground = t.Text2Brush;
             ReaderEmptyTitle.Text = $"{Model.SelectedThreadIds.Count} conversations selected";
-            ReaderEmptySub.Text = "E archive · # trash · U read · S star · Esc clear selection";
+            ReaderEmptySub.Foreground = t.Text3Brush;
+            ReaderEmptySub.Text = "Archive, Trash, Unread, Star and VIP (!) act on all of them.";
+            ReaderEmptySub.Visibility = Visibility.Visible;
+            RefreshReaderToolbarState();
             return;
         }
 
@@ -2084,15 +2443,19 @@ public sealed partial class MainWindow : Window
             HoldsLineControl.RefreshForThread(null);
             RsvpPopoverControl.Dismiss();
 
+            ReaderHeaderGrid.Visibility = Visibility.Collapsed;
             ReaderWebView.Visibility = Visibility.Collapsed;
             ReaderEmptyState.Visibility = Visibility.Visible;
+            ReaderEmptyKeyHintRow.Visibility = Visibility.Collapsed;
             ReaderRetryButton.Visibility = Visibility.Visible;
-            ReaderSubMetaRow.Visibility = Visibility.Collapsed;
-            RemoteImagesBanner.Visibility = Visibility.Collapsed;
-            ReaderSubjectText.Text = "Couldn't open conversation";
-            ReaderMetaText.Text = "";
-            ReaderEmptyTitle.Text = "Couldn't open conversation";
+            ReaderEmptyTitle.FontSize = 15;
+            ReaderEmptyTitle.FontWeight = FontWeights.Medium;
+            ReaderEmptyTitle.Foreground = t.Text2Brush;
+            ReaderEmptyTitle.Text = "Jolta couldn't open this conversation";
+            ReaderEmptySub.Foreground = t.DangerTextBrush;
             ReaderEmptySub.Text = err;
+            ReaderEmptySub.Visibility = Visibility.Visible;
+            RefreshReaderToolbarState();
             return;
         }
 
@@ -2105,29 +2468,35 @@ public sealed partial class MainWindow : Window
             HoldsLineControl.RefreshForThread(null);
             RsvpPopoverControl.Dismiss();
 
+            ReaderHeaderGrid.Visibility = Visibility.Collapsed;
             ReaderWebView.Visibility = Visibility.Collapsed;
-            ReaderEmptyState.Visibility = Visibility.Visible;
+            ReaderEmptyState.Visibility = _source.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ReaderEmptyKeyHintRow.Visibility = Visibility.Visible;
             ReaderRetryButton.Visibility = Visibility.Collapsed;
-            ReaderSubMetaRow.Visibility = Visibility.Collapsed;
-            RemoteImagesBanner.Visibility = Visibility.Collapsed;
-            ReaderSubjectText.Text = "Select a conversation (Enter)";
-            ReaderMetaText.Text = "";
-            ReaderEmptyTitle.Text = "Press J / K to move, Enter to open";
-            ReaderEmptySub.Text = "Scripts off · remote images blocked until you allow";
+            ReaderEmptyTitle.FontSize = 13;
+            ReaderEmptyTitle.FontWeight = FontWeights.Normal;
+            ReaderEmptyTitle.Foreground = t.Text3Brush;
+            ReaderEmptyTitle.Text = "No conversation open";
+            ReaderEmptySub.Visibility = Visibility.Collapsed;
+            RefreshReaderToolbarState();
             return;
         }
 
         bool isNewThread = _renderedThreadId != view.ThreadId;
         _renderedThreadId = view.ThreadId;
+        _lastRenderedHtmlLen = view.Html.Length;
 
+        ReaderHeaderGrid.Visibility = Visibility.Visible;
         ReaderSubjectText.Text = string.IsNullOrEmpty(view.Subject) ? "(no subject)" : view.Subject;
         ReaderEmptyState.Visibility = Visibility.Collapsed;
         ReaderWebView.Visibility = Visibility.Visible;
 
-        ReaderSubMetaRow.Visibility = Visibility.Visible;
-        ReaderMsgCountText.Text = view.MessageCount > 1 ? $"{view.MessageCount} messages" : "";
+        bool hasMultiMsg = view.MessageCount > 1;
+        ReaderMsgCountText.Text = hasMultiMsg ? $"{view.MessageCount} messages" : "";
+        ReaderMsgCountText.Visibility = hasMultiMsg ? Visibility.Visible : Visibility.Collapsed;
         UnsubscribeButton.Visibility = view.MailingList ? Visibility.Visible : Visibility.Collapsed;
-        RefreshReaderReplyButtons();
+        ReaderSubMetaRow.Visibility = hasMultiMsg || view.MailingList ? Visibility.Visible : Visibility.Collapsed;
+        RefreshReaderToolbarState();
 
         uint blockedCount = Model.BlockedRemoteImageCount(view);
         if (blockedCount > 0)
@@ -2199,8 +2568,6 @@ public sealed partial class MainWindow : Window
         string kind = _firstOpenRecorded ? "subsequent_open" : "first_open";
         _firstOpenRecorded = true;
 
-        ReaderMetaText.Text = $"{view.MessageCount} msg · {view.Html.Length:N0}B · {totalMs:F1}ms";
-        FooterStats.Text = $"open {totalMs:F1} ms (core {_lastCoreMs:F1} + web {webMs:F1})";
         RecordTiming($"{kind}_ms={totalMs:F2} core_ms={_lastCoreMs:F2} dom_ms={_reader.LastDomContentLoadedMs:F2} web_ms={webMs:F2} thread_id={view.ThreadId} html_len={view.Html.Length}");
         RecordMemorySample(kind);
     }
@@ -2488,6 +2855,12 @@ public sealed partial class MainWindow : Window
         }
         if (SearchBox.FocusState != FocusState.Unfocused)
         {
+            if (!string.IsNullOrEmpty(SearchBox.Text))
+            {
+                SearchBox.Text = "";
+                Model.SetSearch("");
+            }
+            UpdateSearchBoxHints();
             ThreadListView.Focus(FocusState.Programmatic);
             return;
         }
@@ -2584,6 +2957,7 @@ public sealed partial class MainWindow : Window
             ReaderZoomBadge.Text = $"{Math.Round(zoom * 100):0}%";
             ReaderZoomBadge.Visibility = Visibility.Visible;
         }
+        RefreshReaderToolbarState();
     }
 
     private void RefreshToast()
@@ -2692,6 +3066,34 @@ public sealed partial class MainWindow : Window
 
     // MARK: - UI Event Handlers
 
+    private static bool IsNaturalLanguageSearch(string? text)
+    {
+        var trimmed = (text ?? "").Trim();
+        return trimmed.Contains(' ') && !trimmed.Contains(':');
+    }
+
+    private void UpdateSearchBoxHints()
+    {
+        var t = ThemeStore.Active;
+        bool focused = SearchBox.FocusState != FocusState.Unfocused;
+        string text = SearchBox.Text ?? "";
+        SearchBoxBorder.BorderBrush = focused ? t.AccentBrush : t.LineBrush;
+        SearchSlashCap.Visibility = !focused ? Visibility.Visible : Visibility.Collapsed;
+        SearchAiCap.Visibility = focused && IsNaturalLanguageSearch(text) ? Visibility.Visible : Visibility.Collapsed;
+        SearchClearButton.Visibility = !string.IsNullOrEmpty(text) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnSearchGotFocus(object sender, RoutedEventArgs e) => UpdateSearchBoxHints();
+    private void OnSearchLostFocus(object sender, RoutedEventArgs e) => UpdateSearchBoxHints();
+
+    private void OnSearchClearClick(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Text = "";
+        Model.SetSearch("");
+        UpdateSearchBoxHints();
+        ThreadListView.Focus(FocusState.Programmatic);
+    }
+
     private void OnSearchKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Enter)
@@ -2705,9 +3107,33 @@ public sealed partial class MainWindow : Window
 
     private void OnSearchTextChanged(object sender, TextChangedEventArgs e)
     {
+        UpdateSearchBoxHints();
         if (string.IsNullOrEmpty(SearchBox.Text) && !string.IsNullOrEmpty(Model.SearchText))
         {
             Model.SetSearch("");
+        }
+    }
+
+    private void OnThreadRowPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Grid grid && grid.FindName("RowHoverPill") is Border pill)
+        {
+            if (grid.DataContext is ThreadItem item && (item.IsFocused || item.IsPicked))
+            {
+                pill.Background = ThemeStore.Active.TransparentBrush;
+            }
+            else
+            {
+                pill.Background = ThemeStore.Active.HoverFillBrush;
+            }
+        }
+    }
+
+    private void OnThreadRowPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Grid grid && grid.FindName("RowHoverPill") is Border pill)
+        {
+            pill.Background = ThemeStore.Active.TransparentBrush;
         }
     }
 
@@ -2746,6 +3172,30 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void OnReaderArchiveClick(object sender, RoutedEventArgs e)
+    {
+        Model.Act(new ThreadAction.Archive(), "Archived");
+        ThreadListView.Focus(FocusState.Programmatic);
+    }
+
+    private void OnReaderTrashClick(object sender, RoutedEventArgs e)
+    {
+        Model.Act(new ThreadAction.Trash(), "Moved to Trash");
+        ThreadListView.Focus(FocusState.Programmatic);
+    }
+
+    private void OnReaderToggleReadClick(object sender, RoutedEventArgs e)
+    {
+        Model.ToggleRead();
+        ThreadListView.Focus(FocusState.Programmatic);
+    }
+
+    private void OnReaderStarClick(object sender, RoutedEventArgs e)
+    {
+        Model.ToggleStar();
+        ThreadListView.Focus(FocusState.Programmatic);
+    }
+
     private void OnReaderReplyClick(object sender, RoutedEventArgs e) => OpenReplyCompose(Model.PrimaryReplyMode);
     private void OnReaderForwardClick(object sender, RoutedEventArgs e) => OpenReplyCompose(ReplyMode.Forward);
     private void OnDraftAsideResumeClick(object sender, RoutedEventArgs e) => ResumeAsideCompose();
@@ -2755,11 +3205,21 @@ public sealed partial class MainWindow : Window
     private void OnThreadListLostFocus(object sender, RoutedEventArgs e) => _source.SetListHasKeyboard(false);
 
     private void OnMailModeClick(object sender, RoutedEventArgs e) => SetCalendarMode(false);
-    private void OnCalendarModeClick(object sender, RoutedEventArgs e) => SetCalendarMode(true);
+
+    private void OnCalendarModeClick(object sender, RoutedEventArgs e)
+    {
+        var meeting = GetMeetingSoon();
+        SetCalendarMode(true);
+        if (meeting is not null)
+        {
+            CalendarModeControl.CalendarModel.RevealEvent(
+                meeting.EventId,
+                new OccurrenceTime.Timed(meeting.Start, meeting.End));
+        }
+    }
+
     private void OnComposeButtonClick(object sender, RoutedEventArgs e) => StartNewCompose();
     private void OnToggleDayPanelClick(object sender, RoutedEventArgs e) => ToggleDayPanel();
-    private void OnOpenPaletteClick(object sender, RoutedEventArgs e) => OpenPalette("commands");
-    private void OnToggleThemeClick(object sender, RoutedEventArgs e) => ThemeStore.ToggleDarkLight();
     private void OnOpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettingsWindow();
     private void OnSyncNowClick(object sender, RoutedEventArgs e) => Model.Core.SyncNow();
     private void OnToastUndoClick(object sender, RoutedEventArgs e) => Model.Undo();
@@ -2874,8 +3334,191 @@ public sealed partial class MainWindow : Window
         try { File.WriteAllLines(path, _timings); } catch { }
     }
 
+    // MARK: - WebView2 Single-Key & Chord Shortcut Hook
+
+    private const int WH_KEYBOARD_LL = 13;
+    private const int WM_KEYDOWN = 0x0100;
+    private const int WM_SYSKEYDOWN = 0x0104;
+    private const int VK_SHIFT = 0x10;
+    private const int VK_CONTROL = 0x11;
+    private const int VK_MENU = 0x12;
+
+    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public NativeRect rcCaret;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetGUIThreadInfo(uint idThread, ref GuiThreadInfo lpgui);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    private void InstallWebViewKeyboardHook()
+    {
+        if (_keyboardHookHandle != IntPtr.Zero) return;
+        _keyboardHookProc = OnLowLevelKeyboardProc;
+        _keyboardHookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, _keyboardHookProc, IntPtr.Zero, 0);
+    }
+
+    private void UninstallWebViewKeyboardHook()
+    {
+        if (_keyboardHookHandle != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(_keyboardHookHandle);
+            _keyboardHookHandle = IntPtr.Zero;
+        }
+        _keyboardHookProc = null;
+    }
+
+    private bool IsReaderWebViewFocused()
+    {
+        if (_mainHwnd == IntPtr.Zero) return false;
+        if (GetForegroundWindow() != _mainHwnd) return false;
+        if (ReaderWebView.Visibility != Visibility.Visible ||
+            ReaderContentHost.Visibility != Visibility.Visible ||
+            ComposeControl.IsOpen ||
+            _calendarMode ||
+            Model.NeedsAccount ||
+            OverlayHostGrid.Visibility == Visibility.Visible ||
+            RsvpPopoverControl.IsOpen ||
+            SearchBox.FocusState != FocusState.Unfocused ||
+            FindBox.FocusState != FocusState.Unfocused)
+        {
+            return false;
+        }
+
+        if (RootGrid.XamlRoot is { } xr && VisualTreeHelper.GetOpenPopupsForXamlRoot(xr).Count > 0)
+        {
+            return false;
+        }
+
+        if (ReaderWebView.FocusState != FocusState.Unfocused)
+        {
+            return true;
+        }
+
+        var gui = new GuiThreadInfo { cbSize = Marshal.SizeOf<GuiThreadInfo>() };
+        if (!GetGUIThreadInfo(0, ref gui) || gui.hwndFocus == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        IntPtr focused = gui.hwndFocus;
+        if (!IsChild(_mainHwnd, focused))
+        {
+            return false;
+        }
+
+        _ = GetWindowThreadProcessId(focused, out uint focusPid);
+        if (focusPid != _currentProcessId)
+        {
+            return true;
+        }
+
+        var cls = new StringBuilder(64);
+        int len = GetClassName(focused, cls, cls.Capacity);
+        if (len > 0 && cls.ToString().StartsWith("Chrome_", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private IntPtr OnLowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN))
+        {
+            try
+            {
+                if (IsReaderWebViewFocused())
+                {
+                    int vkCode = Marshal.ReadInt32(lParam);
+                    bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                    bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                    bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+
+                    if (KeyRouter.TryHandleWebViewKey(
+                        (VirtualKey)vkCode,
+                        ctrl,
+                        shift,
+                        alt,
+                        allowTabSection: Model.ShowsSections || Model.ShowsSearchScope,
+                        out var command))
+                    {
+                        if (command is { } cmd)
+                        {
+                            DispatcherQueue.TryEnqueue(() => DispatchWebViewCommand(cmd));
+                        }
+                        return (IntPtr)1;
+                    }
+                }
+            }
+            catch { }
+        }
+        return CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+    }
+
+    private void DispatchWebViewCommand(MailCommand cmd)
+    {
+        if (cmd is not (MailCommand.ScrollDown or MailCommand.ScrollUp or MailCommand.ZoomIn or MailCommand.ZoomOut or MailCommand.ZoomReset
+            or MailCommand.Search or MailCommand.Find or MailCommand.Compose or MailCommand.NewMessage
+            or MailCommand.Reply or MailCommand.AlternateReply or MailCommand.ReplyAll or MailCommand.Forward))
+        {
+            ThreadListView.Focus(FocusState.Programmatic);
+        }
+        OnMailCommand(cmd);
+    }
+
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        UninstallWebViewKeyboardHook();
+        RootGrid.LayoutUpdated -= OnRootLayoutUpdated;
         ComposeControl.FlushDraftBeforeClose(out _);
         PersistPrefs();
         RecordMemorySample("close");
