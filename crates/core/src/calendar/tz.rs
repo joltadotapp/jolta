@@ -24,17 +24,41 @@ pub fn zone(name: &str) -> Option<Tz> {
     }
 }
 
-/// The zone the Mac is in: `TZ` when set, else the zone `/etc/localtime`
-/// links to, else UTC.
+/// The zone the machine is in: `TZ` when set, else the OS timezone
+/// (`/etc/localtime` on Unix, `GetDynamicTimeZoneInformation` on Windows), else UTC.
 pub fn here() -> Tz {
     let from_env = std::env::var("TZ").ok().and_then(|name| zone(name.trim_start_matches(':')));
     from_env
-        .or_else(|| {
-            let target = std::fs::read_link("/etc/localtime").ok()?;
-            let target = target.to_str()?;
-            zone(target.rsplit_once("zoneinfo/").map_or(target, |(_, name)| name))
-        })
+        .or_else(system_zone)
         .unwrap_or(chrono_tz::UTC)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_zone() -> Option<Tz> {
+    let target = std::fs::read_link("/etc/localtime").ok()?;
+    let target = target.to_str()?;
+    zone(target.rsplit_once("zoneinfo/").map_or(target, |(_, name)| name))
+}
+
+#[cfg(target_os = "windows")]
+fn system_zone() -> Option<Tz> {
+    use windows_sys::Win32::System::Time::{
+        DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID,
+    };
+    let mut info: DYNAMIC_TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetDynamicTimeZoneInformation(&mut info) } == TIME_ZONE_ID_INVALID {
+        return None;
+    }
+    let key_len = info.TimeZoneKeyName.iter().position(|&c| c == 0).unwrap_or(info.TimeZoneKeyName.len());
+    let key = String::from_utf16_lossy(&info.TimeZoneKeyName[..key_len]);
+    if !key.is_empty() {
+        if let Some(tz) = zone(&key) {
+            return Some(tz);
+        }
+    }
+    let std_len = info.StandardName.iter().position(|&c| c == 0).unwrap_or(info.StandardName.len());
+    let std_name = String::from_utf16_lossy(&info.StandardName[..std_len]);
+    zone(&std_name)
 }
 
 /// The instant a wall-clock time names in `tz`. A time the clocks skip moves
