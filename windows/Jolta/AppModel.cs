@@ -158,6 +158,7 @@ public sealed class AppModel : CoreListener, IDisposable
     public bool WaitingForEngine { get; private set; }
     public string? LastError { get; private set; }
     public string McpStatus { get; private set; } = "MCP off";
+    public string McpPipePath { get; private set; } = "";
     public uint BadgeCount { get; private set; }
 
     // Selection & open conversation
@@ -804,17 +805,23 @@ public sealed class AppModel : CoreListener, IDisposable
         }
     }
 
-    public async Task OpenAttachmentAsync(long messageId, uint index)
+    public async Task OpenAttachmentAsync(long messageId, uint index, IntPtr windowHandle = default)
     {
         try
         {
             var file = await Core.Attachment(messageId, index);
             var safeName = Path.GetFileName(string.IsNullOrWhiteSpace(file.Name) ? $"attachment-{index}" : file.Name);
+            if (Platform.AttachmentSecurity.IsBlockedForDirectOpen(safeName))
+            {
+                ShowToast($"Won't open \"{safeName}\" directly. Use Save All if you trust the sender.");
+                return;
+            }
+
             var dir = Path.Combine(Path.GetTempPath(), "jolta-attachments", $"{messageId}-{index}");
             Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, safeName);
             await File.WriteAllBytesAsync(path, file.Bytes);
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            Platform.AttachmentSecurity.SaveAndExecuteWithAttachmentManager(path, safeName, windowHandle);
         }
         catch (Exception ex)
         {
@@ -1109,19 +1116,42 @@ public sealed class AppModel : CoreListener, IDisposable
         }
     }
 
+    private static string SanitizePipeToken(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        var chars = raw.Where(c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_').ToArray();
+        return new string(chars);
+    }
+
+    private string ComputeMcpPipePath()
+    {
+        // Matches crates/mcp-bridge/src/main.rs for the default data folder, and scopes
+        // custom --data-dir folders so dev/test profiles never hijack the primary pipe.
+        var cleanUser = SanitizePipeToken(Environment.UserName);
+        var basePipe = string.IsNullOrEmpty(cleanUser)
+            ? @"\\.\pipe\jolta-mcp"
+            : $@"\\.\pipe\jolta-mcp-{cleanUser}";
+
+        var defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Jolta");
+        bool isDefault = string.Equals(
+            Path.GetFullPath(DataDir).TrimEnd('\\'),
+            Path.GetFullPath(defaultDir).TrimEnd('\\'),
+            StringComparison.OrdinalIgnoreCase);
+        if (isDefault)
+        {
+            return basePipe;
+        }
+
+        var cleanFolder = SanitizePipeToken(Path.GetFileName(DataDir.TrimEnd('\\')));
+        return string.IsNullOrEmpty(cleanFolder) ? basePipe : $@"{basePipe}-{cleanFolder}";
+    }
+
     private void StartMcp()
     {
         try
         {
-            // Scope the pipe name to the data folder so dev/test stores never hijack the primary pipe.
-            var defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Jolta");
-            bool isDefault = string.Equals(
-                Path.GetFullPath(DataDir).TrimEnd('\\'),
-                Path.GetFullPath(defaultDir).TrimEnd('\\'),
-                StringComparison.OrdinalIgnoreCase);
-            string pipePath = isDefault
-                ? @"\\.\pipe\jolta-mcp"
-                : $@"\\.\pipe\jolta-mcp-{Path.GetFileName(DataDir.TrimEnd('\\'))}";
+            string pipePath = ComputeMcpPipePath();
+            McpPipePath = pipePath;
             Core.StartMcp(pipePath, UtcOffsetSeconds);
             McpStatus = $"Listening on {pipePath}";
         }

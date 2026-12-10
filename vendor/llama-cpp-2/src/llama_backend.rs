@@ -193,6 +193,15 @@ pub fn load_backends_from_path(path: &std::path::Path) {
     unsafe { llama_cpp_sys_2::ggml_backend_load_all_from_path(s.as_ptr()) }
 }
 
+/// Load a single GGML backend shared library file explicitly.
+#[cfg(any(feature = "dynamic-backends", feature = "dynamic-link"))]
+pub fn load_backend_file(path: &std::path::Path) -> bool {
+    let Ok(s) = std::ffi::CString::new(path.to_str().unwrap_or_default()) else {
+        return false;
+    };
+    unsafe { !llama_cpp_sys_2::ggml_backend_load(s.as_ptr()).is_null() }
+}
+
 /// Load GGML backend modules from the compile-time default directory ([`BACKENDS_DIR`]).
 ///
 /// This is a no-op when `BACKENDS_DIR` is `None` (static builds or development builds

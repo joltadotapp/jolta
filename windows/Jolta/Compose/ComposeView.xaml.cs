@@ -982,10 +982,30 @@ public sealed partial class ComposeView : UserControl
         }
     }
 
-    private void SaveDraftNow(bool showStatus)
+    /// <summary>
+    /// Synchronously flushes any active (or set-aside) compose draft before the window closes.
+    /// Returns false with an error message if saving to the core failed.
+    /// </summary>
+    public bool FlushDraftBeforeClose(out string? error)
     {
-        if (_model is null || _draft is null) return;
-        if (ComposeHelpers.IsEmpty(_draft)) return;
+        error = null;
+        _autosaveTimer?.Stop();
+        if (_model is null || _draft is null) return true;
+
+        CommitAllPendingRecipients();
+        SyncFieldsToDraft();
+        if (ComposeHelpers.IsEmpty(_draft)) return true;
+
+        return SaveDraftNow(showStatus: false, out error);
+    }
+
+    private void SaveDraftNow(bool showStatus) => SaveDraftNow(showStatus, out _);
+
+    private bool SaveDraftNow(bool showStatus, out string? error)
+    {
+        error = null;
+        if (_model is null || _draft is null) return true;
+        if (ComposeHelpers.IsEmpty(_draft)) return true;
 
         try
         {
@@ -999,8 +1019,14 @@ public sealed partial class ComposeView : UserControl
                 DraftStatusText.Text = $"Draft saved {DateTime.Now:HH:mm}";
                 DraftStatusText.Visibility = Visibility.Visible;
             }
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            ShowError($"Couldn't save draft: {ex.Message}");
+            return false;
+        }
     }
 
     private void CloseInternal()

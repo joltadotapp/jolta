@@ -1,4 +1,4 @@
-# Builds the Rust core as a DLL for Windows (ARM64 and/or x64), generates the
+﻿# Builds the Rust core as a DLL for Windows (ARM64 and/or x64), generates the
 # UniFFI C# bindings, and copies changed files into windows/JoltaFFI and
 # windows/Helpers/<arch> (keeping dotnet builds incremental).
 #
@@ -242,9 +242,10 @@ try {
         }
 
         # On ARM64, GGML_CPU_ALL_VARIANTS doesn't support Windows yet upstream, so we enable
-        # GGML_BACKEND_DL=ON (for dynamic ggml-cpu.dll + optional ggml-vulkan.dll) and compile
-        # a portable armv8.2-a+fp16+dotprod CPU backend via clang-cl + Ninja (runs on Surface Pro X,
-        # Snapdragon 8cx / X Plus / X Elite, and Apple Silicon VMs without host-only probing).
+        # GGML_BACKEND_DL=ON and build TWO dynamic CPU backends via clang-cl + Ninja:
+        #   1) ggml-cpu-armv80.dll (baseline armv8-a — runs on every Windows 10/11 ARM64 CPU)
+        #   2) ggml-cpu-armv82-dotprod.dll (armv8.2-a+fp16+dotprod — selected at runtime by jolta-ai.exe)
+        # plus optional ggml-vulkan.dll. ggml_backend_load_best("cpu") picks the best supported DLL at runtime.
         $clangCl = (Get-Command clang-cl.exe -ErrorAction SilentlyContinue)?.Source
         $ninja = (Get-Command ninja.exe -ErrorAction SilentlyContinue)?.Source
         if ($archName -eq "arm64" -and $clangCl -and $ninja) {
@@ -266,8 +267,8 @@ try {
             $envOverrides["CXX_aarch64_pc_windows_msvc"] = $clangCl
             $envOverrides["CXXFLAGS"] = "/EHsc"
             $envOverrides["GGML_BACKEND_DL"] = "ON"
-            $envOverrides["GGML_CPU_ARM_ARCH"] = "armv8.2-a+fp16+dotprod"
-            Write-Host "  Using clang-cl + Ninja for portable ARM64 (armv8.2-a+fp16+dotprod) + dynamic backends"
+            $envOverrides["GGML_CPU_ARM_ARCH"] = "armv8-a"
+            Write-Host "  Using clang-cl + Ninja for ARM64 baseline (armv8-a) + dotprod (armv8.2-a+fp16+dotprod) + dynamic backends"
         } elseif ($archName -eq "x64") {
             # Use Ninja + MSVC x64 toolchain (from vcvarsall) so ggml-vulkan's nested ExternalProject
             # avoids MSBuild's deep .tlog paths and compiles all x64 CPU variants + Vulkan in parallel.
@@ -304,9 +305,14 @@ try {
         Get-ChildItem $archHelpersDir -Filter "ggml*.dll" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         $copiedBackends = @()
         $relDir = Join-Path $AiRealTargetDir "$triple\release"
+        $copyBackendDll = {
+            param([System.IO.FileInfo]$dll)
+            $destName = if ($archName -eq "arm64" -and $dll.Name -eq "ggml-cpu.dll") { "ggml-cpu-armv80.dll" } else { $dll.Name }
+            Copy-IfChanged $dll.FullName (Join-Path $archHelpersDir $destName) | Out-Null
+            return $destName
+        }
         foreach ($dll in (Get-ChildItem $relDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq "llama.dll" -or $_.Name -like "ggml*.dll" })) {
-            Copy-IfChanged $dll.FullName (Join-Path $archHelpersDir $dll.Name) | Out-Null
-            $copiedBackends += $dll.Name
+            $copiedBackends += (& $copyBackendDll $dll)
         }
         $sysBuildDir = Get-ChildItem (Join-Path $relDir "build") -Directory -Filter "llama-cpp-sys-2-*" -ErrorAction SilentlyContinue |
             Where-Object { Test-Path (Join-Path $_.FullName "out") } |
@@ -317,10 +323,60 @@ try {
                 $dirPath = Join-Path $sysBuildDir.FullName $sub
                 if (Test-Path $dirPath) {
                     foreach ($dll in (Get-ChildItem $dirPath -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq "llama.dll" -or $_.Name -like "ggml*.dll" })) {
-                        Copy-IfChanged $dll.FullName (Join-Path $archHelpersDir $dll.Name) | Out-Null
-                        $copiedBackends += $dll.Name
+                        $copiedBackends += (& $copyBackendDll $dll)
                     }
                 }
+            }
+        }
+
+        # Build the optimized ARMv8.2+fp16+dotprod CPU backend DLL alongside the ARMv8.0 baseline.
+        if ($archName -eq "arm64" -and $clangCl -and $ninja -and $sysBuildDir) {
+            $cachePath = Join-Path $sysBuildDir.FullName "out\build\CMakeCache.txt"
+            $llamaSrc = $null
+            if (Test-Path $cachePath) {
+                $match = Select-String -Path $cachePath -Pattern '^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$' | Select-Object -First 1
+                if ($match) { $llamaSrc = $match.Matches[0].Groups[1].Value.Trim() }
+            }
+            if ($llamaSrc -and (Test-Path $llamaSrc)) {
+                $optBuildDir = Join-Path $AiTargetDir "arm64-cpu-dotprod"
+                if (Test-Path $optBuildDir) { Remove-Item -Recurse -Force $optBuildDir }
+                $optEnv = @{}
+                foreach ($k in $envOverrides.Keys) { $optEnv[$k] = $envOverrides[$k] }
+                $optEnv["GGML_CPU_ARM_ARCH"] = "armv8.2-a+fp16+dotprod"
+                $clangClSlash = $clangCl.Replace('\', '/')
+                Write-Host "  Building ARM64 optimized CPU backend (ggml-cpu-armv82-dotprod.dll)..."
+                Invoke-WithEnv -Overrides $optEnv -Body {
+                    & cmake -S $llamaSrc -B $optBuildDir -G Ninja `
+                        "-DCMAKE_BUILD_TYPE=Release" `
+                        "-DCMAKE_C_COMPILER=$clangClSlash" `
+                        "-DCMAKE_CXX_COMPILER=$clangClSlash" `
+                        "-DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc" `
+                        "-DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc" `
+                        "-DCMAKE_SYSTEM_PROCESSOR=ARM64" `
+                        "-DBUILD_SHARED_LIBS=ON" `
+                        "-DGGML_BACKEND_DL=ON" `
+                        "-DGGML_NATIVE=OFF" `
+                        "-DGGML_CPU=ON" `
+                        "-DGGML_CPU_ARM_ARCH=armv8.2-a+fp16+dotprod" `
+                        "-DGGML_VULKAN=OFF" `
+                        "-DGGML_OPENMP=OFF" `
+                        "-DLLAMA_BUILD_TESTS=OFF" `
+                        "-DLLAMA_BUILD_EXAMPLES=OFF" `
+                        "-DLLAMA_BUILD_SERVER=OFF" `
+                        "-DLLAMA_BUILD_TOOLS=OFF" `
+                        "-DLLAMA_BUILD_APP=OFF" `
+                        "-DLLAMA_BUILD_COMMON=OFF" `
+                        "-DLLAMA_CURL=OFF"
+                    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                    & cmake --build $optBuildDir --target ggml-cpu --parallel
+                    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                }
+                $optDll = Get-ChildItem -Path $optBuildDir -Recurse -Filter "ggml-cpu.dll" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if (-not $optDll) {
+                    throw "Expected optimized ARM64 ggml-cpu.dll in $optBuildDir"
+                }
+                Copy-IfChanged $optDll.FullName (Join-Path $archHelpersDir "ggml-cpu-armv82-dotprod.dll") | Out-Null
+                $copiedBackends += "ggml-cpu-armv82-dotprod.dll"
             }
         }
 

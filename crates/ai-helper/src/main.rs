@@ -86,6 +86,23 @@ mod engine {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 llama_cpp_2::llama_backend::load_backends_from_path(dir);
+                #[cfg(target_arch = "aarch64")]
+                {
+                    const PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE: u32 = 43;
+                    const PF_ARM_V82_FP16_INSTRUCTIONS_AVAILABLE: u32 = 67;
+                    unsafe extern "system" {
+                        fn IsProcessorFeaturePresent(processor_feature: u32) -> i32;
+                    }
+                    let has_dotprod = unsafe { IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE) != 0 };
+                    let has_fp16 = unsafe { IsProcessorFeaturePresent(PF_ARM_V82_FP16_INSTRUCTIONS_AVAILABLE) != 0 };
+                    let dotprod = dir.join("ggml-cpu-armv82-dotprod.dll");
+                    let baseline = dir.join("ggml-cpu-armv80.dll");
+                    if !(has_dotprod && has_fp16 && dotprod.is_file() && llama_cpp_2::llama_backend::load_backend_file(&dotprod)) {
+                        if baseline.is_file() {
+                            let _ = llama_cpp_2::llama_backend::load_backend_file(&baseline);
+                        }
+                    }
+                }
             }
         }
         let Ok(mut backend) = LlamaBackend::init() else { return fail("llama.cpp could not start") };

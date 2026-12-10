@@ -271,3 +271,34 @@ fn an_agent_name_is_used_once() {
     let again = app.core.add_agent("Reader".into(), vec![]);
     assert!(again.is_err_and(|e| e.to_string().contains("already an agent called Reader")));
 }
+
+/// On Windows named pipes (no half-close), jolta-mcp sends jolta/eof after stdin closes
+/// so the server finishes earlier replies and closes the pipe cleanly.
+#[test]
+fn eof_notification_drains_replies_and_closes() {
+    let app = App::new();
+    let socket = mcp_socket(&app);
+    let mut agent = Agent::open(&socket);
+    writeln!(
+        agent.stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#
+    )
+    .unwrap();
+    writeln!(
+        agent.stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","method":"jolta/eof"}}"#
+    )
+    .unwrap();
+    agent.stream.get_mut().flush().unwrap();
+
+    let mut reply = String::new();
+    let n = agent.stream.read_line(&mut reply).unwrap();
+    assert!(n > 0 && reply.contains(r#""id":1"#), "expected ping reply: {reply}");
+
+    let mut eof = String::new();
+    let eof_read = agent.stream.read_line(&mut eof);
+    let closed = matches!(eof_read, Ok(0))
+        || eof_read.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe);
+    let _ = std::fs::remove_file(&socket);
+    assert!(closed, "expected clean EOF after jolta/eof, got: {eof_read:?} ({eof:?})");
+}

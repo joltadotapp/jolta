@@ -85,14 +85,7 @@ public sealed class TrayIconController : IDisposable
     private string _tooltip = "Jolta";
     private bool _iconAdded;
     private bool _started;
-    private bool _quitting;
     private bool _disposed;
-
-    /// <summary>
-    /// When <see langword="true"/>, <see cref="HandleClosing"/> hides the main window to the
-    /// tray instead of closing the application unless <see cref="RequestQuit"/> was invoked.
-    /// </summary>
-    public bool MinimizeToTrayOnClose { get; set; }
 
     /// <summary>True while the tray icon is registered in the notification area.</summary>
     public bool IsActive => _iconAdded && !_disposed;
@@ -317,27 +310,10 @@ public sealed class TrayIconController : IDisposable
     }
 
     /// <summary>
-    /// Wire this to <c>AppWindow.Closing</c> to honor <see cref="MinimizeToTrayOnClose"/>.
-    /// Returns <see langword="true"/> if the close was intercepted and hidden to the tray.
-    /// </summary>
-    public bool HandleClosing(AppWindowClosingEventArgs args)
-    {
-        if (args is null) return false;
-        if (!MinimizeToTrayOnClose || _quitting || _disposed) return false;
-
-        args.Cancel = true;
-        HideWindow();
-        return true;
-    }
-
-    /// <summary>
-    /// Marks the app as explicitly quitting (bypassing <see cref="MinimizeToTrayOnClose"/>)
-    /// and notifies <see cref="QuitRequested"/> or closes the main window directly.
+    /// Notifies <see cref="QuitRequested"/> or closes the main window directly.
     /// </summary>
     public void RequestQuit()
     {
-        _quitting = true;
-
         if (QuitRequested is { } handler)
         {
             handler.Invoke();

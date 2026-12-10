@@ -30,6 +30,10 @@ const PROTOCOL_VERSIONS: &[&str] = &["2026-07-28", "2025-11-25", "2025-06-18", "
 const MAX_BODY_CHARS: usize = 20_000;
 /// The notification jolta-mcp sends first, carrying the agent's token.
 const TOKEN_METHOD: &str = "jolta/token";
+
+/// Sent by jolta-mcp on Windows when client stdin hits EOF (named pipes have no
+/// half-close), so the server drains all earlier replies and closes the pipe.
+const EOF_METHOD: &str = "jolta/eof";
 const UNKNOWN_AGENT: &str = "Jolta doesn't know this agent. Add it in Jolta under Settings › Agents, \
 then put the JOLTA_MCP_TOKEN it shows in this agent's MCP configuration and restart the agent.";
 
@@ -124,7 +128,15 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(ctx: Arc<Ctx>, stream: S) ->
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(&ctx, &mut session, msg).await,
+            Ok(msg) => {
+                if msg.get("method").and_then(Value::as_str) == Some(EOF_METHOD)
+                    && msg.get("id").is_none()
+                {
+                    let _ = write.flush().await;
+                    break;
+                }
+                handle(&ctx, &mut session, msg).await
+            }
             Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}})),
         };
         if let Some(reply) = reply {

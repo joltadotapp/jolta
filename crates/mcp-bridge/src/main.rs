@@ -98,10 +98,24 @@ async fn main() -> ExitCode {
             to_jolta.write_all(line.as_bytes()).await?;
         }
         tokio::io::copy(&mut stdin(), &mut to_jolta).await?;
+        #[cfg(windows)]
+        {
+            // Windows named pipes do not support half-close; tell the server
+            // stdin reached EOF so it flushes any pending replies and closes.
+            to_jolta.write_all(b"\n{\"jsonrpc\":\"2.0\",\"method\":\"jolta/eof\"}\n").await?;
+            to_jolta.flush().await?;
+        }
         to_jolta.shutdown().await
     };
     let downstream = async {
-        tokio::io::copy(&mut from_jolta, &mut stdout()).await?;
+        match tokio::io::copy(&mut from_jolta, &mut stdout()).await {
+            Ok(_) => {}
+            #[cfg(windows)]
+            Err(e)
+                if e.kind() == std::io::ErrorKind::BrokenPipe
+                    || matches!(e.raw_os_error(), Some(109 | 233)) => {}
+            Err(e) => return Err(e),
+        }
         stdout().flush().await
     };
     match tokio::try_join!(upstream, downstream) {

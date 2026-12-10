@@ -44,7 +44,9 @@ All Windows icon and MSIX tile assets live in `windows/Jolta/Assets/` (`jolta.ic
 
 ## Packaging & Release
 
-`scripts/release.ps1` builds a self-contained Release payload, stages `jolta_ffi.dll`, `jolta-ai.exe`, `llama.dll`, dynamic `ggml*.dll` backends (CPU variants + optional `ggml-vulkan.dll`), `jolta-mcp.exe`, `bin\jolta.exe`, and `Assets\*`, renders `windows/Jolta/Package.appxmanifest.template` and `windows/Jolta/Jolta.appinstaller.template`, and writes artifacts to `dist/windows/`:
+`scripts/release.ps1` validates OAuth client IDs (`%USERPROFILE%\jolta-devid\oauth-clients.env`, `$env:JOLTA_CLIENTS_FILE`, or `JOLTA_GOOGLE_CLIENT_ID` / `JOLTA_GOOGLE_CLIENT_SECRET` / `JOLTA_MICROSOFT_CLIENT_ID`), builds a self-contained Release payload, stages arch-verified `jolta_ffi.dll`, `jolta-ai.exe`, `llama.dll`, dynamic `ggml*.dll` backends (ARMv8.0 baseline + ARMv8.2+fp16+dotprod on ARM64, multi-variant CPU on x64, plus optional `ggml-vulkan.dll`), app-local Visual C++ CRT DLLs (`Microsoft.VC143.CRT`), `jolta-mcp.exe`, `bin\jolta.exe`, and `Assets\*`, renders `windows/Jolta/Package.appxmanifest.template` and `windows/Jolta/Jolta.appinstaller.template`, and writes artifacts to `dist/windows/`:
+
+Note on Microsoft SDK licensing: `Microsoft.WindowsAppSDK` and the staged Visual C++ runtime redistributables (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140*.dll`, `concrt140.dll`) are official Microsoft OS platform runtimes redistributed under Microsoft's Windows App SDK and Visual Studio Redistributable license terms (recorded as an explicit platform-SDK exception in `AGENTS.md`).
 
 - `Jolta-<version>-<arch>.msix` — MSIX installer package (`mailto:` handler, AppNotification COM activator, `jolta.exe` and `jolta-mcp.exe` AppExecutionAliases)
 - `Jolta-<version>-<arch>-portable.zip` — unpackaged portable archive
@@ -54,9 +56,9 @@ All Windows icon and MSIX tile assets live in `windows/Jolta/Assets/` (`jolta.ic
 ### Unsigned build (staging / portable ZIP test)
 
 ```powershell
-scripts/release.ps1 -Arch arm64
-scripts/release.ps1 -Arch arm64 -SkipCore        # reuse existing Rust build
-scripts/release.ps1 -Arch both -Version 0.7.12   # ARM64 + x64
+scripts/release.ps1 -Arch arm64 -AllowMissingOAuth            # local dev pack without OAuth env
+scripts/release.ps1 -Arch arm64 -SkipCore -AllowMissingOAuth  # reuse existing Rust build
+scripts/release.ps1 -Arch both -Version 0.7.12                # ARM64 + x64 with OAuth clients
 ```
 
 ### Local MSIX sideloading (self-signed test certificate)

@@ -456,7 +456,7 @@ function Test-LeakCheck {
     if (-not (Test-Path $leakScript)) {
         throw "Missing $leakScript"
     }
-    $output = & pwsh -NoProfile -File $leakScript -Configuration $Configuration 2>&1
+    $output = & pwsh -NoProfile -File $leakScript -Configuration $Configuration -Platform $Platform -AppPath $App -JoltaPath $Jolta 2>&1
     $exitCode = $LASTEXITCODE
     $text = ($output | Out-String).Trim()
     if ($exitCode -ne 0) {

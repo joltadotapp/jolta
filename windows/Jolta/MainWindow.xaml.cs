@@ -187,11 +187,6 @@ public sealed partial class MainWindow : Window
                 _tray.ShowWindow();
                 StartNewCompose();
             };
-            _tray.QuitRequested += () =>
-            {
-                _tray.RequestQuit();
-                Close();
-            };
 
             _notifier = new WindowsNotifier(Model, DispatcherQueue, _tray);
             _notifier.OpenThreadRequested += threadId =>
@@ -323,7 +318,7 @@ public sealed partial class MainWindow : Window
             });
         };
 
-        _reader.AttachmentClicked += (msgId, idx) => _ = Model.OpenAttachmentAsync(msgId, idx);
+        _reader.AttachmentClicked += (msgId, idx) => _ = Model.OpenAttachmentAsync(msgId, idx, WindowNative.GetWindowHandle(this));
         _reader.SaveAllAttachmentsClicked += msgId => _ = Model.SaveAttachmentsAsync(msgId, WindowNative.GetWindowHandle(this));
         _reader.RsvpClicked += (msgId, action) => RsvpPopoverControl.HandleRsvpAction(msgId, action);
         _reader.ReplyMessageClicked += (msgId, mode) => OpenReplyMessageCompose(mode, msgId);
@@ -398,6 +393,130 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarGrid);
         AppWindow.Resize(new SizeInt32(_prefs.WindowWidth, _prefs.WindowHeight));
+        AppWindow.Closing += OnAppWindowClosing;
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (!ComposeControl.FlushDraftBeforeClose(out var saveError))
+        {
+            args.Cancel = true;
+            if (ComposeControl.IsAside)
+            {
+                ResumeAsideCompose();
+            }
+            Model.ShowToast($"Couldn't save draft before closing: {saveError}");
+        }
+    }
+
+    public void BringToFront()
+    {
+        if (_tray is not null)
+        {
+            _tray.ShowWindow();
+        }
+        else
+        {
+            Activate();
+        }
+    }
+
+    public void OpenMailtoCompose(Uri uri)
+    {
+        if (!string.Equals(uri.Scheme, "mailto", StringComparison.OrdinalIgnoreCase)) return;
+        if (Model.NeedsAccount)
+        {
+            Model.ShowToast("Add an account before composing a message.");
+            return;
+        }
+
+        var (to, cc, bcc, subject, body) = ParseMailtoUri(uri);
+        long? mailboxId = Model.Source is ListSource.Mailbox m ? m.Id : null;
+        ComposeData data;
+        try
+        {
+            data = Model.Core.NewCompose(mailboxId);
+        }
+        catch
+        {
+            data = ComposeHelpers.Blank;
+        }
+
+        string mergedBody = string.IsNullOrEmpty(body)
+            ? data.Body
+            : string.IsNullOrEmpty(data.Body)
+                ? body
+                : $"{body}\n\n{data.Body}";
+
+        data = data with
+        {
+            To = to,
+            Cc = cc,
+            Bcc = bcc,
+            Subject = subject,
+            Body = mergedBody,
+        };
+        OpenComposeWithData(data);
+    }
+
+    private static (string To, string Cc, string Bcc, string Subject, string Body) ParseMailtoUri(Uri uri)
+    {
+        var toList = new List<string>();
+        var ccList = new List<string>();
+        var bccList = new List<string>();
+        string subject = "";
+        string body = "";
+
+        string raw = uri.OriginalString;
+        int colonIdx = raw.IndexOf(':');
+        string rest = colonIdx >= 0 ? raw[(colonIdx + 1)..] : "";
+        int qIdx = rest.IndexOf('?');
+        string pathPart = qIdx >= 0 ? rest[..qIdx] : rest;
+        string queryPart = qIdx >= 0 ? rest[(qIdx + 1)..] : "";
+
+        static string DecodeRfc6068(string s) => Uri.UnescapeDataString(s);
+
+        if (!string.IsNullOrWhiteSpace(pathPart))
+        {
+            foreach (var addr in DecodeRfc6068(pathPart).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!string.IsNullOrWhiteSpace(addr)) toList.Add(addr);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(queryPart))
+        {
+            foreach (var pair in queryPart.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int eq = pair.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = DecodeRfc6068(pair[..eq]).Trim().ToLowerInvariant();
+                string val = DecodeRfc6068(pair[(eq + 1)..]);
+                switch (key)
+                {
+                    case "to":
+                        foreach (var a in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            toList.Add(a);
+                        break;
+                    case "cc":
+                        foreach (var a in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            ccList.Add(a);
+                        break;
+                    case "bcc":
+                        foreach (var a in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            bccList.Add(a);
+                        break;
+                    case "subject":
+                        subject = val;
+                        break;
+                    case "body":
+                        body = val;
+                        break;
+                }
+            }
+        }
+
+        return (string.Join(", ", toList), string.Join(", ", ccList), string.Join(", ", bccList), subject, body);
     }
 
     // MARK: - Responsive Layout & Draggable Column Resizer
@@ -1781,6 +1900,10 @@ public sealed partial class MainWindow : Window
         }
 
         var opts = LaunchOptions.Current;
+        if (opts.MailtoUri is not null)
+        {
+            OpenMailtoCompose(opts.MailtoUri);
+        }
         if (opts.OpenFirst && _source.Count > 0)
         {
             await OpenFocusedThreadAsync();
@@ -2716,6 +2839,7 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        ComposeControl.FlushDraftBeforeClose(out _);
         PersistPrefs();
         RecordMemorySample("close");
         FlushTimings();

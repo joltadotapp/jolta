@@ -26,6 +26,10 @@ param(
 
     [string]$ToastActivatorClsid = "4b9e6c8a-2f10-4f7c-9e2a-6d7a0c1b4e11",
 
+    [string]$ClientsFile = "",
+
+    [switch]$AllowMissingOAuth,
+
     [string]$OutputDir = ""
 )
 
@@ -51,6 +55,97 @@ if ($CertThumbprint -and $PfxPath) {
 }
 
 $ShouldSign = [bool]($CertThumbprint -or $PfxPath)
+if ($ShouldSign -and $AllowMissingOAuth) {
+    throw "-AllowMissingOAuth cannot be used with signed releases."
+}
+
+function Read-EnvValueFromFile {
+    param([string]$FilePath, [string]$Key)
+    if (-not $FilePath -or -not (Test-Path $FilePath)) { return "" }
+    foreach ($line in (Get-Content -Path $FilePath)) {
+        if ($line -match "^\s*$([regex]::Escape($Key))\s*=\s*(.+?)\s*$") {
+            return $Matches[1].Trim().Trim('"').Trim("'")
+        }
+    }
+    return ""
+}
+
+function Resolve-OAuthClients {
+    param([string]$ExplicitFile)
+    $file = $ExplicitFile
+    if (-not $file -and $env:JOLTA_CLIENTS_FILE) { $file = $env:JOLTA_CLIENTS_FILE }
+    if (-not $file) { $file = Join-Path $env:USERPROFILE "jolta-devid\oauth-clients.env" }
+
+    $googleId = if ($env:JOLTA_GOOGLE_CLIENT_ID) { $env:JOLTA_GOOGLE_CLIENT_ID.Trim() } else { Read-EnvValueFromFile -FilePath $file -Key "GOOGLE_CLIENT_ID" }
+    $googleSecret = if ($env:JOLTA_GOOGLE_CLIENT_SECRET) { $env:JOLTA_GOOGLE_CLIENT_SECRET.Trim() } else { Read-EnvValueFromFile -FilePath $file -Key "GOOGLE_CLIENT_SECRET" }
+    $msId = if ($env:JOLTA_MICROSOFT_CLIENT_ID) { $env:JOLTA_MICROSOFT_CLIENT_ID.Trim() } else { Read-EnvValueFromFile -FilePath $file -Key "MICROSOFT_CLIENT_ID" }
+
+    return @{
+        File            = $file
+        GoogleId        = $googleId
+        GoogleSecret    = $googleSecret
+        MicrosoftId     = $msId
+        Complete        = [bool]($googleId -and $googleSecret -and $msId)
+    }
+}
+
+function Assert-PeArchitecture {
+    param([string]$FilePath, [string]$ExpectedArch)
+    if (-not (Test-Path $FilePath)) {
+        throw "Expected binary missing: $FilePath"
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($FilePath)
+    if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+        throw "Not a valid PE binary (missing MZ header): $FilePath"
+    }
+    $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+    if ($peOffset -lt 0 -or ($peOffset + 6) -gt $bytes.Length -or
+        $bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or
+        $bytes[$peOffset + 2] -ne 0 -or $bytes[$peOffset + 3] -ne 0) {
+        throw "Not a valid PE binary (missing PE signature): $FilePath"
+    }
+    $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+    $expectedMachine = switch ($ExpectedArch) {
+        "arm64" { [uint16]0xAA64 }
+        "x64"   { [uint16]0x8664 }
+        default { throw "Unsupported arch: $ExpectedArch" }
+    }
+    if ($machine -ne $expectedMachine) {
+        throw ("Architecture mismatch in {0}: expected {1} (0x{2:X4}), found 0x{3:X4}." -f $FilePath, $ExpectedArch, $expectedMachine, $machine)
+    }
+}
+
+function Assert-DllContainsOAuthClients {
+    param([string]$DllPath, [hashtable]$OAuth)
+    $bytes = [System.IO.File]::ReadAllBytes($DllPath)
+    $latin = [System.Text.Encoding]::Latin1.GetString($bytes)
+    if (-not $latin.Contains($OAuth.GoogleId) -or -not $latin.Contains($OAuth.MicrosoftId)) {
+        throw "Staged $DllPath was compiled without the configured OAuth client IDs. Re-run without -SkipCore (or set JOLTA_GOOGLE_CLIENT_ID / JOLTA_GOOGLE_CLIENT_SECRET / JOLTA_MICROSOFT_CLIENT_ID)."
+    }
+}
+
+function Find-VcRedistCrtDir {
+    param([string]$ArchName)
+    $vsBases = @(
+        "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC",
+        "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC",
+        "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Redist\MSVC",
+        "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC"
+    )
+    foreach ($base in $vsBases) {
+        if (-not (Test-Path $base)) { continue }
+        $versions = Get-ChildItem -Path $base -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+' } |
+            Sort-Object Name -Descending
+        foreach ($v in $versions) {
+            $candidate = Join-Path $v.FullName "$ArchName\Microsoft.VC143.CRT"
+            if (Test-Path (Join-Path $candidate "vcruntime140.dll")) {
+                return $candidate
+            }
+        }
+    }
+    return $null
+}
 
 function Resolve-MsixVersion {
     param([string]$RequestedVersion, [string]$RepoRoot)
@@ -217,6 +312,18 @@ function Write-Utf8NoBom {
     [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
 }
 
+$OAuth = Resolve-OAuthClients -ExplicitFile $ClientsFile
+if (-not $OAuth.Complete) {
+    if (-not $AllowMissingOAuth) {
+        throw ("OAuth client settings missing. Put GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and MICROSOFT_CLIENT_ID in '{0}' (or set JOLTA_GOOGLE_CLIENT_ID, JOLTA_GOOGLE_CLIENT_SECRET, JOLTA_MICROSOFT_CLIENT_ID). Pass -AllowMissingOAuth only for local unsigned dev builds." -f $OAuth.File)
+    }
+    Write-Warning "Building unsigned dev package without embedded OAuth client IDs (-AllowMissingOAuth)."
+} else {
+    $env:JOLTA_GOOGLE_CLIENT_ID = $OAuth.GoogleId
+    $env:JOLTA_GOOGLE_CLIENT_SECRET = $OAuth.GoogleSecret
+    $env:JOLTA_MICROSOFT_CLIENT_ID = $OAuth.MicrosoftId
+}
+
 $MsixVersion = Resolve-MsixVersion -RequestedVersion $Version -RepoRoot $Root
 $MakeAppx = Find-WindowsSdkTool "makeappx.exe"
 if (-not $MakeAppx) {
@@ -314,53 +421,58 @@ try {
             $archNativeDir = Join-Path $NativeDir $a
             $archHelpersDir = Join-Path $HelpersDir $a
 
-            # Ensure Rust FFI DLL is staged.
+            # Ensure Rust FFI DLL is staged (strictly arch-specific, never flat host fallback).
             $ffiSrc = Find-FirstExisting @(
                 (Join-Path $archNativeDir "jolta_ffi.dll"),
-                (Join-Path $Root "target\$rustTarget\release\jolta_ffi.dll"),
-                (Join-Path $NativeDir "jolta_ffi.dll")
+                (Join-Path $Root "target\$rustTarget\release\jolta_ffi.dll")
             )
             if (-not $ffiSrc) {
-                throw "Missing jolta_ffi.dll for $a. Run scripts/build-core.ps1 -Release -Arch $a first."
+                throw "Missing $a jolta_ffi.dll. Run scripts/build-core.ps1 -Release -Arch $a first."
             }
-            Copy-Item -Force $ffiSrc (Join-Path $stageDir "jolta_ffi.dll")
+            $stagedFfi = Join-Path $stageDir "jolta_ffi.dll"
+            Copy-Item -Force $ffiSrc $stagedFfi
+            Assert-PeArchitecture -FilePath $stagedFfi -ExpectedArch $a
+            if ($OAuth.Complete -and $SkipCore) {
+                Assert-DllContainsOAuthClients -DllPath $stagedFfi -OAuth $OAuth
+            }
 
             # Stage Rust CLI in bin\jolta.exe (avoids NTFS case collision with Jolta.exe).
             $cliSrc = Find-FirstExisting @(
                 (Join-Path $archHelpersDir "jolta.exe"),
-                (Join-Path $Root "target\$rustTarget\release\jolta.exe"),
-                (Join-Path $HelpersDir "jolta.exe")
+                (Join-Path $Root "target\$rustTarget\release\jolta.exe")
             )
             if (-not $cliSrc) {
-                throw "Missing jolta.exe for $a. Run scripts/build-core.ps1 -Release -Arch $a first."
+                throw "Missing $a jolta.exe. Run scripts/build-core.ps1 -Release -Arch $a first."
             }
             $stageBin = Join-Path $stageDir "bin"
             New-Item -ItemType Directory -Force -Path $stageBin | Out-Null
-            Copy-Item -Force $cliSrc (Join-Path $stageBin "jolta.exe")
+            $stagedCli = Join-Path $stageBin "jolta.exe"
+            Copy-Item -Force $cliSrc $stagedCli
+            Assert-PeArchitecture -FilePath $stagedCli -ExpectedArch $a
 
             # Stage MCP stdio bridge at root (matches SettingsWindow.McpHelperPath and AppExecutionAlias).
             $mcpSrc = Find-FirstExisting @(
                 (Join-Path $archHelpersDir "jolta-mcp.exe"),
-                (Join-Path $Root "target\$rustTarget\release\jolta-mcp.exe"),
-                (Join-Path $HelpersDir "jolta-mcp.exe")
+                (Join-Path $Root "target\$rustTarget\release\jolta-mcp.exe")
             )
             if (-not $mcpSrc) {
-                throw "Missing jolta-mcp.exe for $a. Run scripts/build-core.ps1 -Release -Arch $a first."
+                throw "Missing $a jolta-mcp.exe. Run scripts/build-core.ps1 -Release -Arch $a first."
             }
-            Copy-Item -Force $mcpSrc (Join-Path $stageDir "jolta-mcp.exe")
+            $stagedMcp = Join-Path $stageDir "jolta-mcp.exe"
+            Copy-Item -Force $mcpSrc $stagedMcp
+            Assert-PeArchitecture -FilePath $stagedMcp -ExpectedArch $a
 
             # Stage local AI helper plus llama.dll and dynamic ggml*.dll backends (CPU variants + optional Vulkan GPU).
             $aiSrc = Find-FirstExisting @(
                 (Join-Path $archHelpersDir "jolta-ai.exe"),
-                (Join-Path $Root "target\ai\$rustTarget\release\jolta-ai.exe"),
-                (Join-Path $Root "target\$rustTarget\release\jolta-ai.exe"),
-                (Join-Path $HelpersDir "jolta-ai.exe")
+                (Join-Path $Root "target\ai\$rustTarget\release\jolta-ai.exe")
             )
-            if ($aiSrc) {
-                Copy-Item -Force $aiSrc (Join-Path $stageDir "jolta-ai.exe")
-            } else {
-                Write-Warning "jolta-ai.exe not found for $a; local on-device AI will be unavailable in this package."
+            if (-not $aiSrc) {
+                throw "Missing $a jolta-ai.exe. Run scripts/build-core.ps1 -Release -Arch $a first."
             }
+            $stagedAi = Join-Path $stageDir "jolta-ai.exe"
+            Copy-Item -Force $aiSrc $stagedAi
+            Assert-PeArchitecture -FilePath $stagedAi -ExpectedArch $a
 
             foreach ($aiDllDir in @(
                 $archHelpersDir,
@@ -370,10 +482,42 @@ try {
                     Get-ChildItem -Path $aiDllDir -File -ErrorAction SilentlyContinue |
                         Where-Object { $_.Name -eq "llama.dll" -or $_.Name -like "ggml*.dll" } |
                         ForEach-Object {
-                            Copy-Item -Force $_.FullName (Join-Path $stageDir $_.Name)
+                            $dest = Join-Path $stageDir $_.Name
+                            Copy-Item -Force $_.FullName $dest
+                            Assert-PeArchitecture -FilePath $dest -ExpectedArch $a
                         }
                 }
             }
+
+            # Stage arch-matched Visual C++ runtime DLLs (app-local CRT deployment per Microsoft VS Redist terms)
+            # so clean Windows machines without VC++ Redistributable installed can load jolta_ffi.dll and jolta-ai.exe.
+            $vcCrtDir = Find-VcRedistCrtDir -ArchName $a
+            if (-not $vcCrtDir) {
+                throw "Missing Visual C++ redistributable CRT directory for $a (VC\Redist\MSVC\*\$a\Microsoft.VC143.CRT). Install VS 2022 C++ Build Tools redistributables."
+            }
+            $requiredCrt = @("vcruntime140.dll", "msvcp140.dll")
+            if ($a -eq "x64") { $requiredCrt += "vcruntime140_1.dll" }
+            $crtFiles = @(
+                "vcruntime140.dll",
+                "msvcp140.dll",
+                "msvcp140_1.dll",
+                "msvcp140_2.dll",
+                "msvcp140_atomic_wait.dll",
+                "concrt140.dll"
+            )
+            if ($a -eq "x64") { $crtFiles += "vcruntime140_1.dll" }
+            foreach ($crtName in $crtFiles) {
+                $srcCrt = Join-Path $vcCrtDir $crtName
+                if (Test-Path $srcCrt) {
+                    $dstCrt = Join-Path $stageDir $crtName
+                    Copy-Item -Force $srcCrt $dstCrt
+                    Assert-PeArchitecture -FilePath $dstCrt -ExpectedArch $a
+                } elseif ($requiredCrt -contains $crtName) {
+                    throw "Required Visual C++ runtime DLL '$crtName' not found in $vcCrtDir"
+                }
+            }
+
+            Assert-PeArchitecture -FilePath (Join-Path $stageDir "Jolta.exe") -ExpectedArch $a
 
             # Stage Windows icon and MSIX visual assets.
             if (-not (Test-Path $AssetsDir)) {

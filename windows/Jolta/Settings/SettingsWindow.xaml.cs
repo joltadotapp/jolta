@@ -3519,7 +3519,7 @@ public sealed partial class SettingsWindow : Window
         // 2. One-time token reveal banner (when an agent was just added or re-paired)
         if (!string.IsNullOrEmpty(_issuedToken))
         {
-            string snippet = BuildMcpConfigSnippet(McpHelperPath, _issuedToken);
+            string snippet = BuildMcpConfigSnippet(McpHelperPath, _issuedToken, _model.McpPipePath);
             var tokenPanel = new StackPanel { Spacing = 10 };
             tokenPanel.Children.Add(new TextBlock
             {
@@ -3858,8 +3858,16 @@ public sealed partial class SettingsWindow : Window
         RebuildCurrentPage();
     }
 
-    private static string BuildMcpConfigSnippet(string helperPath, string token)
+    private static string BuildMcpConfigSnippet(string helperPath, string token, string? pipePath)
     {
+        var env = new Dictionary<string, string>
+        {
+            ["JOLTA_MCP_TOKEN"] = token,
+        };
+        if (!string.IsNullOrWhiteSpace(pipePath))
+        {
+            env["JOLTA_MCP_SOCKET"] = pipePath;
+        }
         var payload = new
         {
             mcpServers = new Dictionary<string, object>
@@ -3867,10 +3875,7 @@ public sealed partial class SettingsWindow : Window
                 ["jolta"] = new
                 {
                     command = helperPath,
-                    env = new Dictionary<string, string>
-                    {
-                        ["JOLTA_MCP_TOKEN"] = token,
-                    },
+                    env,
                 },
             },
         };

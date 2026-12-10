@@ -5,6 +5,9 @@
 [CmdletBinding()]
 param(
     [string]$Configuration = "Release",
+    [string]$Platform = "ARM64",
+    [string]$AppPath = "",
+    [string]$JoltaPath = "",
     [int]$Port = 18080
 )
 
@@ -12,12 +15,31 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$App = Join-Path $Root "windows\Jolta\bin\ARM64\$Configuration\net10.0-windows10.0.22621.0\win-arm64\Jolta.exe"
-$Jolta = Join-Path $Root "windows\Helpers\jolta.exe"
-if (-not (Test-Path $Jolta)) { $Jolta = Join-Path $Root "target\release\jolta.exe" }
+$ArchLower = $Platform.ToLowerInvariant()
+$Rid = switch ($ArchLower) {
+    "arm64" { "win-arm64" }
+    "x64"   { "win-x64" }
+    default { "win-$ArchLower" }
+}
+$Triple = switch ($ArchLower) {
+    "arm64" { "aarch64-pc-windows-msvc" }
+    "x64"   { "x86_64-pc-windows-msvc" }
+    default { "aarch64-pc-windows-msvc" }
+}
+$App = if ($AppPath) { $AppPath } else { Join-Path $Root "windows\Jolta\bin\$Platform\$Configuration\net10.0-windows10.0.22621.0\$Rid\Jolta.exe" }
+$Jolta = $JoltaPath
+if (-not $Jolta) {
+    $candidates = @(
+        (Join-Path $Root "windows\Helpers\$ArchLower\jolta.exe"),
+        (Join-Path $Root "target\$Triple\release\jolta.exe"),
+        (Join-Path $Root "windows\Helpers\jolta.exe"),
+        (Join-Path $Root "target\release\jolta.exe")
+    )
+    $Jolta = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
 
-if (-not (Test-Path $App)) { throw "Build the Windows app first: missing $App" }
-if (-not (Test-Path $Jolta)) { throw "Build jolta.exe first: missing $Jolta" }
+if (-not (Test-Path $App)) { throw "Build the Windows app first ($Configuration | $Platform): missing $App" }
+if (-not $Jolta -or -not (Test-Path $Jolta)) { throw "Build jolta.exe first ($Platform): missing $Jolta" }
 
 $DataDir = Join-Path $env:TEMP "jolta-win-leak"
 if (Test-Path $DataDir) { Remove-Item -Recurse -Force $DataDir }
