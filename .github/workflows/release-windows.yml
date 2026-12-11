@@ -180,16 +180,24 @@ jobs:
               $tmp = Join-Path $env:TEMP ("jolta-verify-exe-{0}" -f [guid]::NewGuid().ToString("N"))
               New-Item -ItemType Directory -Force -Path $tmp | Out-Null
               try {
+                  $ownFiles = @("Jolta.exe", "Jolta.dll", "JoltaFFI.dll", "jolta_ffi.dll", "jolta-mcp.exe", "jolta-ai.exe", "bin/jolta.exe")
+                  $extracted = @()
                   $z = [System.IO.Compression.ZipFile]::OpenRead($archive.FullName)
                   try {
-                      $exeEntry = $z.GetEntry("Jolta.exe")
-                      if (-not $exeEntry) { throw "Jolta.exe missing from $($archive.Name)." }
-                      $exePath = Join-Path $tmp "Jolta.exe"
-                      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($exeEntry, $exePath, $true)
+                      foreach ($name in $ownFiles) {
+                          $entry = $z.GetEntry($name)
+                          if (-not $entry) { $entry = $z.GetEntry($name.Replace("/", "\")) }
+                          if (-not $entry) { throw "$name missing from $($archive.Name)." }
+                          $outPath = Join-Path $tmp ($name.Replace("/", "_"))
+                          [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outPath, $true)
+                          $extracted += $outPath
+                      }
                   } finally {
                       $z.Dispose()
                   }
-                  Verify-Signature $exePath
+                  foreach ($path in $extracted) {
+                      Verify-Signature $path
+                  }
               } finally {
                   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
               }
