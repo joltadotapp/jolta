@@ -794,11 +794,25 @@ public sealed partial class SettingsWindow
         RebuildCurrentPage();
     }
 
+    // The core revokes a Google grant on removal, which ends every token of
+    // Jolta's one Google client, on Macs and PCs alike. Microsoft gives a
+    // public client nothing to revoke, and a password account has no grant.
+    private static string RemoveAccountMessage(string kind)
+    {
+        const string local = "Mail stays on the server. Jolta deletes its local copy and stored credentials for this account.";
+        return kind.ToLowerInvariant() switch
+        {
+            "gmail" => local + " This also revokes Jolta's access at Google, which signs the account out of Jolta on your other computers.",
+            "graph" => local + " Jolta stays signed in to this account on your other computers until you remove it there.",
+            _ => local,
+        };
+    }
+
     private async Task RemoveAccountAsync(AccountInfo account)
     {
         if (!await ConfirmAsync(
                 $"Remove {account.Address}?",
-                "Mail stays on the server. Jolta deletes its local copy and stored credentials for this account.",
+                RemoveAccountMessage(account.Kind),
                 "Remove Account"))
         {
             return;

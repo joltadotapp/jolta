@@ -75,6 +75,7 @@ $AllJourneys = @(
     "compose-set-aside-and-resume",
     "calendar-month-view",
     "settings-pages",
+    "remove-account-dialog",
     "ui-prefs-persistence"
 )
 
@@ -373,6 +374,14 @@ function Initialize-TestData {
         throw "jolta.exe failed to create local account demo@example.invalid (exit $LASTEXITCODE)"
     }
 
+    # No-server Google and Microsoft accounts, for text that differs per provider.
+    foreach ($seed in @(@("google@example.invalid", "gmail"), @("work@example.invalid", "graph"))) {
+        & $Jolta --data-dir $DataDir dev local-account $seed[0] --kind $seed[1] | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "jolta.exe failed to create local $($seed[1]) account $($seed[0]) (exit $LASTEXITCODE)"
+        }
+    }
+
     $fixtures = @(
         (Join-Path $Root "apple\JoltaUITests\Fixtures\19-centered-layout.eml"),
         (Join-Path $Root "apple\JoltaUITests\Fixtures\20-links.eml"),
@@ -653,6 +662,53 @@ function Test-SettingsPages {
     }
 }
 
+function Test-RemoveAccountDialog {
+    Ensure-MailMode
+
+    [void](Click-TreeElement -WindowId $script:MainWindowId -Pattern 'SettingsButton' -Description 'SettingsButton')
+    $settingsWin = Find-ProcessWindow -TitlePattern 'Jolta Settings' -TimeoutSec 10
+    $settingsHwnd = [long]$settingsWin.window_id
+
+    # What each provider's removal does to Jolta's access there.
+    $cases = @(
+        @{ Address = 'google@example.invalid'; Expect = "revokes Jolta's access at Google, which signs the account out of Jolta on your other computers" },
+        @{ Address = 'work@example.invalid'; Expect = 'Jolta stays signed in to this account on your other computers until you remove it there' },
+        @{ Address = 'demo@example.invalid'; Expect = 'stored credentials for this account\.(?! [A-Z])' }
+    )
+
+    try {
+        foreach ($case in $cases) {
+            $address = [regex]::Escape($case.Address)
+            [void](Click-TreeElement -WindowId $settingsHwnd -Pattern "`"$address`"" -RequireRole 'Button' -Description "$($case.Address) settings nav item")
+            [void](Wait-TreeCondition -WindowId $settingsHwnd -Pattern 'Remove This Account' -Description "Remove card for $($case.Address)" -TimeoutSec 8)
+            [void](Click-TreeElement -WindowId $settingsHwnd -Pattern 'Button "Remove This Account' -RequireRole 'Button' -Description 'Remove This Account button')
+
+            $dialog = Wait-TreeCondition -WindowId $settingsHwnd -Pattern "Remove $address\?" -Description "remove dialog for $($case.Address)" -TimeoutSec 8
+            try {
+                Assert-TreeMatches -State $dialog -Pattern 'Mail stays on the server' -Description 'what removal keeps'
+                Assert-TreeMatches -State $dialog -Pattern $case.Expect -Description "what removal does at the provider for $($case.Address)"
+            }
+            finally {
+                # Never confirm: Cancel is the only button this journey presses.
+                [void](Click-TreeElement -WindowId $settingsHwnd -Pattern '"Cancel"' -RequireRole 'Button' -Description 'Cancel button')
+            }
+            [void](Wait-TreeCondition -WindowId $settingsHwnd -Pattern "^(?![\s\S]*Remove $address\?)" -Description 'dialog closed' -TimeoutSec 6)
+        }
+    }
+    finally {
+        try { [void](Send-KeyToWindow -WindowId $settingsHwnd -Key "escape") } catch { }
+        try {
+            $closeState = Get-WindowStateSafe -WindowId $settingsHwnd
+            $closeToken = Find-TreeToken -State $closeState -Pattern '"Close"'
+            if ($closeToken) {
+                [void](Invoke-CuaDriver -Tool "click" -Arguments @{ element_token = $closeToken; delivery_mode = "background"; session = $Session })
+            }
+            Start-Sleep -Milliseconds 300
+        }
+        catch { }
+    }
+}
+
 function Test-UiPrefsPersistence {
     Ensure-MailMode
 
@@ -692,6 +748,7 @@ $JourneyMap = @{
     "compose-set-aside-and-resume" = { Test-ComposeSetAsideAndResume }
     "calendar-month-view"          = { Test-CalendarMonthView }
     "settings-pages"               = { Test-SettingsPages }
+    "remove-account-dialog"        = { Test-RemoveAccountDialog }
     "ui-prefs-persistence"         = { Test-UiPrefsPersistence }
 }
 
