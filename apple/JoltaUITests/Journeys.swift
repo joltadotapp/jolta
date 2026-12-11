@@ -1490,8 +1490,10 @@ final class Journeys: XCTestCase {
         longer.click()
         // ⌥ held once, as a person holds it: a ⌥ tapped twice in a row is
         // another app's shortcut on some Macs, and it takes the keys after it.
+        // Each ↓ still names ⌥: with Xcode 27 a key typed with no modifiers
+        // inside the hold reaches the app without ⌥.
         XCUIElement.perform(withKeyModifiers: .option) {
-            for _ in 0..<3 { app.typeKey(.downArrow, modifierFlags: []) }
+            for _ in 0..<3 { app.typeKey(.downArrow, modifierFlags: .option) }
         }
         XCTAssertTrue(event("Grid check, 11:45 to 13:15").waitForExistence(timeout: 5), "three ⌥↓ move it 45 minutes")
         app.typeKey("z", modifierFlags: [])
