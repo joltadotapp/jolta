@@ -285,6 +285,9 @@ pub enum CoreEvent {
     HoldsChanged { thread_ids: Vec<i64>, notice: Option<holds::HoldNotice> },
     /// Show or withdraw a notification, or set the Dock badge.
     Notice { notice: notify::Notice },
+    /// A removed account's access at its provider is still valid: tell the
+    /// user how to end it there.
+    RevokeFailed { address: String, reason: String },
 }
 
 #[derive(uniffi::Record, Clone)]
@@ -1232,6 +1235,7 @@ impl Core {
                 Event::CalendarNotice { message } => CoreEvent::CalendarNotice { message },
                 Event::AwayChanged => CoreEvent::AwayChanged,
                 Event::Holds { threads, notice } => CoreEvent::HoldsChanged { thread_ids: threads.iter().map(|t| t.0).collect(), notice: notice.map(Into::into) },
+                Event::RevokeFailed { address, reason } => CoreEvent::RevokeFailed { address, reason },
             };
             listener.on_event(event);
         });

@@ -77,6 +77,9 @@ pub enum Event {
     /// Holds changed: the line of these conversations, and what the user
     /// hears, if anything (C4 U10).
     Holds { threads: Vec<ThreadId>, notice: Option<crate::calendar::holds::act::Notice> },
+    /// A removed account's grant is still valid at its provider, because
+    /// Jolta couldn't read its token or reach the provider.
+    RevokeFailed { address: String, reason: String },
 }
 
 pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
