@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     let model: AppModel
-    @AppStorage("ListWidth") private var listWidth = Double(Theme.listWidth)
+    @AppStorage(AppModel.key("ListWidth")) private var listWidth = Double(Theme.listWidth)
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -289,7 +289,7 @@ extension ContentView {
 
 struct Sidebar: View {
     let model: AppModel
-    @AppStorage("AccountsCollapsed") private var accountsCollapsed = false
+    @AppStorage(AppModel.key("AccountsCollapsed")) private var accountsCollapsed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

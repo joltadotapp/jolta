@@ -234,7 +234,7 @@ final class AppModel {
     private(set) var selectedThreads: [Int64] = []
     var isMultiSelection: Bool { selectedThreads.count > 1 }
     /// Each list's sort, keyed by its source query and kept across launches.
-    private var sorts: [String: String] = UserDefaults.standard.dictionary(forKey: "ListSorts") as? [String: String] ?? [:]
+    private var sorts: [String: String] = UserDefaults.standard.dictionary(forKey: AppModel.key("ListSorts")) as? [String: String] ?? [:]
     /// The list cursor's row and the list length, for "3 of 120" in the reader.
     var cursor: (row: Int, count: Int) = (0, 0)
     /// Rows in the message list, as the list last counted them.
@@ -353,7 +353,7 @@ final class AppModel {
             case .subject: "subject"
             }
             sorts[source.query] = (newValue.reversed ? "-" : "") + name
-            UserDefaults.standard.set(sorts, forKey: "ListSorts")
+            UserDefaults.standard.set(sorts, forKey: AppModel.key("ListSorts"))
             listChanged()
         }
     }
