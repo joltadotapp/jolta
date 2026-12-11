@@ -294,7 +294,13 @@ enum DevCommand {
     },
     /// Add an account with no server and the usual folders, for test data
     /// filled with `jolta import`. The UI tests use it.
-    LocalAccount { address: String },
+    LocalAccount {
+        address: String,
+        /// The provider the account claims, for screens that differ per
+        /// provider. A Google or Microsoft one fails to sign in.
+        #[arg(long, value_enum, default_value = "imap")]
+        kind: LocalKind,
+    },
     /// Make the calendar of this name look like the account's own Google
     /// calendar, with no server: its edits wait in the queue and fail to
     /// sign in. The UI tests use it for meetings that ask Send an update?.
@@ -312,6 +318,13 @@ enum ActionArg {
     Snooze,
     Label,
     Unlabel,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum LocalKind {
+    Imap,
+    Gmail,
+    Graph,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -733,7 +746,7 @@ async fn dev(jolta: &Jolta, cmd: DevCommand) -> Result<()> {
         println!("{name} is {}'s Google calendar now, with no server.", a.address);
         return Ok(());
     }
-    if let DevCommand::LocalAccount { address } = &cmd {
+    if let DevCommand::LocalAccount { address, kind } = &cmd {
         let folders = [
             ("INBOX", Some(MailboxRole::Inbox)),
             ("Archive", Some(MailboxRole::Archive)),
@@ -755,7 +768,11 @@ async fn dev(jolta: &Jolta, cmd: DevCommand) -> Result<()> {
             .collect();
         let account = jolta.store.write(|tx| {
             let new = store::NewAccount {
-                kind: AccountKind::Imap,
+                kind: match kind {
+                    LocalKind::Imap => AccountKind::Imap,
+                    LocalKind::Gmail => AccountKind::Gmail,
+                    LocalKind::Graph => AccountKind::Graph,
+                },
                 address: address.clone(),
                 display_name: address.split('@').next().unwrap_or_default().to_string(),
                 username: address.clone(),
