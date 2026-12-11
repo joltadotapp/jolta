@@ -150,7 +150,7 @@ struct SummaryCard: View {
     let summary: ConversationSummary
     let label: String
     let openSettings: () -> Void
-    @AppStorage("SummaryCollapsed") private var collapsed = false
+    @AppStorage(AppModel.key("SummaryCollapsed")) private var collapsed = false
 
     var body: some View {
         if summary.state != .hidden {
