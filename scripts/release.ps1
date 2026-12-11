@@ -453,16 +453,13 @@ function Resolve-Publisher {
     return "CN=Jolta"
 }
 
-function Invoke-SignFile {
+function Get-SignArgs {
     param(
-        [string]$SignToolPath,
-        [string]$FilePath,
         [string]$Thumbprint,
         [string]$PfxFile,
         [string]$PfxPassword,
         [string]$MetadataPath,
         [string]$DlibPath,
-        [string]$DlibDotnetRoot,
         [string]$TsUrl
     )
 
@@ -480,6 +477,43 @@ function Invoke-SignFile {
             $signArgs += @("/p", $PfxPassword)
         }
     }
+    return ,$signArgs
+}
+
+# Inno Setup signs the uninstaller it embeds in Setup.exe by running this command,
+# with $f replaced by the quoted file name and $q by a quote character.
+function Get-InnoSignCommand {
+    param(
+        [string]$SignToolPath,
+        [string[]]$SignArgs
+    )
+
+    $parts = @('$q' + $SignToolPath + '$q')
+    foreach ($arg in $SignArgs) {
+        if ($arg -match '[\s"]') {
+            $parts += ('$q' + $arg + '$q')
+        } else {
+            $parts += $arg
+        }
+    }
+    $parts += '$f'
+    return ($parts -join ' ')
+}
+
+function Invoke-SignFile {
+    param(
+        [string]$SignToolPath,
+        [string]$FilePath,
+        [string]$Thumbprint,
+        [string]$PfxFile,
+        [string]$PfxPassword,
+        [string]$MetadataPath,
+        [string]$DlibPath,
+        [string]$DlibDotnetRoot,
+        [string]$TsUrl
+    )
+
+    $signArgs = Get-SignArgs -Thumbprint $Thumbprint -PfxFile $PfxFile -PfxPassword $PfxPassword -MetadataPath $MetadataPath -DlibPath $DlibPath -TsUrl $TsUrl
     $signArgs += $FilePath
 
     Write-Host "Signing $(Split-Path -Leaf $FilePath)..."
@@ -970,6 +1004,8 @@ try {
             if ($ShouldSign) {
                 $signTargets = [System.Collections.Generic.List[string]]@(
                     (Join-Path $stageDir "Jolta.exe"),
+                    (Join-Path $stageDir "Jolta.dll"),
+                    (Join-Path $stageDir "JoltaFFI.dll"),
                     (Join-Path $stageDir "jolta_ffi.dll"),
                     (Join-Path $stageDir "jolta-mcp.exe"),
                     (Join-Path $stageDir "jolta-ai.exe"),
@@ -983,7 +1019,9 @@ try {
                         Invoke-SignFile -SignToolPath $SignTool -FilePath $targetFile -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -MetadataPath $ResolvedMetadataPath -DlibPath $ResolvedDlibPath -DlibDotnetRoot $DlibDotnetRoot -TsUrl $TimestampUrl
                     }
                 }
-                Assert-SignedFile -SignToolPath $SignTool -FilePath (Join-Path $stageDir "Jolta.exe") -ExpectedPublisher $ResolvedPublisher -RequireTimestamp ([bool]$TimestampUrl)
+                foreach ($ownFile in @("Jolta.exe", "Jolta.dll", "JoltaFFI.dll")) {
+                    Assert-SignedFile -SignToolPath $SignTool -FilePath (Join-Path $stageDir $ownFile) -ExpectedPublisher $ResolvedPublisher -RequireTimestamp ([bool]$TimestampUrl)
+                }
             }
 
             # Create portable ZIP before writing MSIX-only AppxManifest.xml.
@@ -1047,17 +1085,35 @@ try {
                 $setupExePath = Join-Path $OutputDir "$setupBaseName.exe"
                 if (Test-Path $setupExePath) { Remove-Item -Force $setupExePath }
                 Write-Host "Building installer: $setupBaseName.exe..."
-                & $Iscc `
-                    "/Q" `
-                    "/DMyAppVersion=$TagVersion" `
-                    "/DMyFileVersion=$MsixVersion" `
-                    "/DMyAppArch=$a" `
-                    "/DMyStageDir=$stageDir" `
-                    "/DMyOutputDir=$OutputDir" `
-                    "/DMyOutputBase=$setupBaseName" `
-                    $InnoScript
-                if ($LASTEXITCODE -ne 0 -or -not (Test-Path $setupExePath)) {
-                    throw "ISCC.exe failed for $a (exit code $LASTEXITCODE)."
+                $isccSignArgs = @()
+                if ($ShouldSign) {
+                    $innoSignArgs = Get-SignArgs -Thumbprint $CertThumbprint -PfxFile $PfxPath -PfxPassword $PfxPassword -MetadataPath $ResolvedMetadataPath -DlibPath $ResolvedDlibPath -TsUrl $TimestampUrl
+                    $isccSignArgs = @(
+                        ("/Sjoltasign=" + (Get-InnoSignCommand -SignToolPath $SignTool -SignArgs $innoSignArgs)),
+                        "/DMySignTool=joltasign"
+                    )
+                }
+                $prevIsccDotnetRoot = $env:DOTNET_ROOT
+                if ($ShouldSign -and $DlibDotnetRoot) {
+                    $env:DOTNET_ROOT = $DlibDotnetRoot
+                }
+                try {
+                    & $Iscc `
+                        "/Q" `
+                        @isccSignArgs `
+                        "/DMyAppVersion=$TagVersion" `
+                        "/DMyFileVersion=$MsixVersion" `
+                        "/DMyAppArch=$a" `
+                        "/DMyStageDir=$stageDir" `
+                        "/DMyOutputDir=$OutputDir" `
+                        "/DMyOutputBase=$setupBaseName" `
+                        $InnoScript
+                    $isccExit = $LASTEXITCODE
+                } finally {
+                    $env:DOTNET_ROOT = $prevIsccDotnetRoot
+                }
+                if ($isccExit -ne 0 -or -not (Test-Path $setupExePath)) {
+                    throw "ISCC.exe failed for $a (exit code $isccExit)."
                 }
 
                 if ($ShouldSign) {

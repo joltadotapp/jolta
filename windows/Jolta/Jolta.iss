@@ -60,6 +60,12 @@ CloseApplications=force
 CloseApplicationsFilter=Jolta.exe,jolta-ai.exe,jolta-mcp.exe
 RestartApplications=no
 ChangesEnvironment=yes
+#ifdef MySignTool
+; scripts/release.ps1 passes the signtool command with /S, so the uninstaller
+; Setup.exe writes into {app} carries the same signature as the app.
+SignTool={#MySignTool}
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
