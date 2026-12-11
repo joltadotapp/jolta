@@ -918,6 +918,8 @@ final class AppModel {
         case .holdsChanged(_, let notice):
             holdsRevision += 1
             if let notice { showHolds(notice) }
+        case .revokeFailed(let address, let reason):
+            show(Toast(text: "Jolta removed \(address), but Google still lists its access: \(reason). Remove Jolta at myaccount.google.com/connections.", undo: nil))
         }
     }
 

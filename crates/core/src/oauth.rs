@@ -49,7 +49,7 @@ impl Provider {
     }
 
     /// Where removing an account withdraws its grant. Google's revoke ends
-    /// the whole grant, so the account is signed out on every Mac. Microsoft
+    /// the whole grant, so the account is signed out on every Mac and PC. Microsoft
     /// lets a public client revoke no single token.
     pub fn revoke_url(self) -> Option<&'static str> {
         match self {
@@ -722,7 +722,7 @@ fn revoke_request(provider: Provider, refresh_token: &str) -> Option<(&'static s
     provider.revoke_url().map(|url| (url, form(&[("token", refresh_token)])))
 }
 
-/// Withdraws the grant behind `refresh_token` at the provider, best effort:
+/// Withdraws the grant behind `refresh_token` at the provider, once:
 /// an account is removed whether or not the provider could be reached.
 pub async fn revoke(provider: Provider, refresh_token: String) -> Result<()> {
     let Some((url, body)) = revoke_request(provider, &refresh_token) else { return Ok(()) };
@@ -741,6 +741,24 @@ pub async fn revoke(provider: Provider, refresh_token: String) -> Result<()> {
     }
     let detail = response.text().await.unwrap_or_default();
     Err(Error::Auth(format!("revoking at {url}: {status} {}", detail.trim())))
+}
+
+/// `revoke`, tried three times over about twelve seconds, so a brief network
+/// drop doesn't leave the grant in place. A token the provider no longer
+/// knows (`invalid_token`) has nothing left to revoke.
+pub async fn revoke_with_retries(provider: Provider, refresh_token: String) -> Result<()> {
+    let mut last = Ok(());
+    for wait in [0, 2, 10] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        last = revoke(provider, refresh_token.clone()).await;
+        match &last {
+            Ok(()) => return Ok(()),
+            Err(Error::Auth(detail)) if detail.contains("invalid_token") => return Ok(()),
+            Err(Error::Auth(_)) => return last,
+            Err(_) => {}
+        }
+    }
+    last
 }
 
 static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();

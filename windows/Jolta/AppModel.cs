@@ -981,6 +981,9 @@ public sealed class AppModel : CoreListener, IDisposable
             case CoreEvent.CalendarOpFailed cf:
                 ShowToast(cf.Message);
                 break;
+            case CoreEvent.RevokeFailed rf:
+                ShowToast($"Jolta removed {rf.Address}, but Google still lists its access: {rf.Reason}. Remove Jolta at myaccount.google.com/connections.");
+                break;
         }
 
         CoreEventReceived?.Invoke(ev);

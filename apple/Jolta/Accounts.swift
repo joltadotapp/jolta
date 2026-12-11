@@ -182,7 +182,7 @@ struct AccountPage: View {
                         removal = Confirmation(
                             title: "Remove \(section.account.address)?",
                             message: "Mail stays on the server. Jolta deletes its local copy and the account's Keychain entries."
-                                + (section.account.kind == "gmail" ? " This also signs the account out of Jolta on your other Macs." : ""),
+                                + (section.account.kind == "gmail" ? " This also revokes Jolta's access at Google, which signs the account out of Jolta on your other computers." : ""),
                             action: "Remove Account") {
                                 do {
                                     try model.core.removeAccount(accountId: section.id)

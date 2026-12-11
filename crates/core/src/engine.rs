@@ -422,11 +422,22 @@ impl Engine {
         let a = self.jolta.store.read(|c| store::account(c, account))?;
         let revoke = crate::oauth::Provider::for_kind(a.kind)
             .filter(|p| p.revoke_url().is_some())
-            .and_then(|p| Some((p, crate::secrets::password(&a.secret_ref).ok()?)));
+            .map(|p| (p, crate::secrets::password(&a.secret_ref)));
         self.jolta.store.write(|tx| store::delete_account(tx, account))?;
         crate::oauth::forget(&a);
-        if let Some((provider, refresh_token)) = revoke {
-            self.runtime.spawn(crate::oauth::revoke(provider, refresh_token));
+        match revoke {
+            Some((provider, Ok(refresh_token))) => {
+                let (sink, address) = (self.sink.clone(), a.address.clone());
+                self.runtime.spawn(async move {
+                    if let Err(e) = crate::oauth::revoke_with_retries(provider, refresh_token).await {
+                        sink(Event::RevokeFailed { address, reason: e.to_string() });
+                    }
+                });
+            }
+            Some((_, Err(e))) => {
+                (self.sink)(Event::RevokeFailed { address: a.address.clone(), reason: format!("its sign-in couldn't be read: {e}") });
+            }
+            None => {}
         }
         self.wake(account);
         (self.sink)(Event::ListsChanged);
