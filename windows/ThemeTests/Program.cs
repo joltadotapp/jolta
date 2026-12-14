@@ -18,3 +18,26 @@ foreach (var systemDark in new[] { false, true })
         }
     }
 }
+
+GraphiteTheme[] themes =
+{
+    new("z", "Zinc", false), new("a", "Amber", true), new("kanagawa", "Kanagawa", true),
+    new("nord", "Nord", true), new("glacier", "Glacier", false), new("graphite-light", "Graphite Light", false),
+    new("graphite-dark", "Graphite Dark", true), new("flexoki-light", "Flexoki Light", false),
+    new("b", "Birch", false), new("graphite-paper", "Graphite Paper", false),
+};
+
+CheckResults("", "graphite-dark", "nord", "kanagawa", "a", "graphite-light", "graphite-paper", "flexoki-light", "glacier", "b", "z");
+CheckResults("dark", "graphite-dark", "nord", "kanagawa", "a");
+CheckResults("light mode", "graphite-light", "graphite-paper", "flexoki-light", "glacier", "b", "z");
+CheckResults("light graphite", "graphite-light", "graphite-paper");
+CheckResults("nord light");
+
+void CheckResults(string query, params string[] expected)
+{
+    var ids = ThemeChoice.Options(themes, query).Select(p => p.Id).ToArray();
+    if (!ids.SequenceEqual(expected))
+        throw new Exception($"Search for '{query}' returned {string.Join(", ", ids)}.");
+}
+
+internal record GraphiteTheme(string Id, string Name, bool IsDark);
