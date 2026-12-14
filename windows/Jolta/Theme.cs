@@ -480,19 +480,14 @@ public sealed class ThemeStore
         }
     }
 
-    public GraphiteTheme Active
+    public GraphiteTheme Active => PreviewPalette ?? SavedPalette;
+
+    internal GraphiteTheme SavedPalette => Preference switch
     {
-        get
-        {
-            if (PreviewPalette is not null) return PreviewPalette;
-            return Preference switch
-            {
-                ThemeModePreference.Dark => DarkPalette,
-                ThemeModePreference.Light => LightPalette,
-                _ => IsSystemDark ? DarkPalette : LightPalette,
-            };
-        }
-    }
+        ThemeModePreference.Dark => DarkPalette,
+        ThemeModePreference.Light => LightPalette,
+        _ => IsSystemDark ? DarkPalette : LightPalette,
+    };
 
     public void ToggleDarkLight()
     {

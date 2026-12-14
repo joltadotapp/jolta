@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Jolta/ThemeChoice.cs" />
+    <Compile Include="../Jolta/Palette/PaletteSearch.cs" />
   </ItemGroup>
 </Project>

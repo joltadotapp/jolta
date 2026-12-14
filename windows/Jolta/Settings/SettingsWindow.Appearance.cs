@@ -2,7 +2,6 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Shapes;
 
 namespace Jolta.Settings;
 
@@ -45,42 +44,27 @@ public sealed partial class SettingsWindow
 
         themeRows.Add(MakeBlock(modeGrid));
 
-        if (followWindows)
+        foreach (var group in ThemeChoice.Options(_themeStore.AllPalettes).GroupBy(p => p.IsDark))
         {
-            var lightPalettes = _themeStore.AllPalettes.Where(p => !p.IsDark).ToList();
-            var darkPalettes = _themeStore.AllPalettes.Where(p => p.IsDark).ToList();
-
+            bool dark = group.Key;
+            var saved = dark ? _themeStore.DarkPalette : _themeStore.LightPalette;
             themeRows.Add(BuildPalettePickerSectionBlock(
-                "Light",
-                "While Windows is in light mode.",
-                lightPalettes,
-                selectedId: _themeStore.LightPalette.Id,
-                onPick: p => _themeStore.ApplySavedPrefs(
-                    ThemeModePreference.System,
-                    _themeStore.DarkPalette.Id,
-                    p.Id,
-                    _themeStore.TextSize)));
-
-            themeRows.Add(BuildPalettePickerSectionBlock(
-                "Dark",
-                "While Windows is in dark mode.",
-                darkPalettes,
-                selectedId: _themeStore.DarkPalette.Id,
-                onPick: p => _themeStore.ApplySavedPrefs(
-                    ThemeModePreference.System,
-                    p.Id,
-                    _themeStore.LightPalette.Id,
-                    _themeStore.TextSize)));
-        }
-        else
-        {
-            themeRows.Add(BuildPalettePickerSectionBlock(
-                "Theme",
-                "Every theme, light and dark.",
-                _themeStore.AllPalettes,
-                selectedId: t.Id,
-                onPick: p => _themeStore.PickPalette(p),
-                showModeTag: true));
+                dark ? "Dark" : "Light",
+                followWindows
+                    ? $"While Windows is in {(dark ? "dark" : "light")} mode."
+                    : "Use this theme in both Windows modes.",
+                group.ToList(),
+                selectedId: followWindows ? saved.Id : t.Id,
+                onPick: palette =>
+                {
+                    if (followWindows)
+                        _themeStore.ApplySavedPrefs(ThemeModePreference.System,
+                            dark ? palette.Id : _themeStore.DarkPalette.Id,
+                            dark ? _themeStore.LightPalette.Id : palette.Id,
+                            _themeStore.TextSize);
+                    else
+                        _themeStore.PickPalette(palette);
+                }));
         }
 
         string themeFooter = followWindows
@@ -128,8 +112,7 @@ public sealed partial class SettingsWindow
         string detail,
         IReadOnlyList<GraphiteTheme> palettes,
         string selectedId,
-        Action<GraphiteTheme> onPick,
-        bool showModeTag = false)
+        Action<GraphiteTheme> onPick)
     {
         var t = _themeStore.Active;
         var container = new StackPanel { Spacing = 10 };
@@ -149,7 +132,7 @@ public sealed partial class SettingsWindow
             Foreground = t.Text3Brush,
         });
         container.Children.Add(headerStack);
-        container.Children.Add(BuildPaletteGrid(palettes, selectedId, onPick, showModeTag));
+        container.Children.Add(BuildPaletteGrid(palettes, selectedId, onPick));
 
         return MakeBlock(container);
     }
@@ -157,8 +140,7 @@ public sealed partial class SettingsWindow
     private UIElement BuildPaletteGrid(
         IReadOnlyList<GraphiteTheme> palettes,
         string selectedId,
-        Action<GraphiteTheme> onPick,
-        bool showModeTag)
+        Action<GraphiteTheme> onPick)
     {
         var t = _themeStore.Active;
         const int cols = 3;
@@ -181,24 +163,7 @@ public sealed partial class SettingsWindow
 
             var tileContent = new StackPanel { Spacing = 7 };
 
-            // Color swatch bar (Side, Bg, Raise, Text, Accent)
-            var swatchRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-            foreach (var swatchBrush in new[] { palette.SideBrush, palette.BgBrush, palette.RaiseBrush, palette.TextBrush, palette.AccentBrush })
-            {
-                swatchRow.Children.Add(new Ellipse
-                {
-                    Width = 11,
-                    Height = 11,
-                    Fill = swatchBrush,
-                    Stroke = palette.LineBrush,
-                    StrokeThickness = 1,
-                });
-            }
-            tileContent.Children.Add(swatchRow);
-
-            var labelRow = new Grid();
-            labelRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            labelRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            tileContent.Children.Add(ThemePreview.Inbox(palette, t));
 
             var nameText = new TextBlock
             {
@@ -208,24 +173,7 @@ public sealed partial class SettingsWindow
                 Foreground = t.TextBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
-            Grid.SetColumn(nameText, 0);
-            labelRow.Children.Add(nameText);
-
-            if (showModeTag)
-            {
-                var modeTag = new TextBlock
-                {
-                    Text = palette.IsDark ? "Dark" : "Light",
-                    FontSize = 10.5,
-                    Foreground = active ? t.AccentTextBrush : t.Text3Brush,
-                    Margin = new Thickness(6, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                Grid.SetColumn(modeTag, 1);
-                labelRow.Children.Add(modeTag);
-            }
-
-            tileContent.Children.Add(labelRow);
+            tileContent.Children.Add(nameText);
 
             var pRef = palette;
             var btn = new Button

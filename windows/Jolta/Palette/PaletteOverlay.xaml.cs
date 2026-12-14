@@ -1,5 +1,5 @@
 using System.Globalization;
-using System.Text;
+using static Jolta.Palette.PaletteSearch;
 using JoltaFFI;
 using Microsoft.UI;
 using Microsoft.UI.Text;
@@ -120,6 +120,14 @@ public sealed partial class PaletteOverlay : UserControl
     public PaletteOverlay()
     {
         InitializeComponent();
+        SizeChanged += (_, _) =>
+        {
+            if (_isOpen && _mode == "themes")
+            {
+                FitThemePanel();
+                ScrollSelectedIntoView();
+            }
+        };
     }
 
     public void Initialize(AppModel model, ThemeStore themeStore, Action<MailCommand> runCommand, Action onClosed)
@@ -203,7 +211,7 @@ public sealed partial class PaletteOverlay : UserControl
         }
         else
         {
-            RebuildList(initialOpen: true);
+            RebuildList();
             FocusTextBox(FilterBox);
         }
     }
@@ -337,8 +345,7 @@ public sealed partial class PaletteOverlay : UserControl
 
         OverlayRoot.RequestedTheme = t.IsDark ? ElementTheme.Dark : ElementTheme.Light;
 
-        // Lighter backdrop (0.08 opacity) in themes mode so live preview shows clearly behind the panel.
-        byte backdropAlpha = _mode == "themes" ? (byte)0x14 : (byte)0x61;
+        byte backdropAlpha = _mode == "themes" ? (byte)0 : (byte)0x61;
         Backdrop.Background = new SolidColorBrush(Color.FromArgb(backdropAlpha, 0, 0, 0));
 
         // Command/picker panel
@@ -392,14 +399,35 @@ public sealed partial class PaletteOverlay : UserControl
 
     // MARK: - Mode Chrome & Focus
 
+    private void FitThemePanel()
+    {
+        PalettePanel.Width = Math.Clamp(ActualWidth - 16, 0, 252);
+        PalettePanel.MaxHeight = Math.Max(0, ActualHeight - 16);
+    }
+
     private void ConfigureModeChrome()
     {
+        bool themes = _mode == "themes";
+        PalettePanel.HorizontalAlignment = themes ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        PalettePanel.Margin = themes ? new Thickness(8) : new Thickness(24, 92, 24, 24);
+        ListScrollViewer.MaxHeight = themes ? 620 : 380;
+        PaletteFooterGrid.Height = themes ? double.NaN : 34;
+        PaletteFooterHints.Visibility = themes ? Visibility.Collapsed : Visibility.Visible;
+        ThemeFooter.Visibility = themes ? Visibility.Visible : Visibility.Collapsed;
+        if (themes)
+            FitThemePanel();
+        else
+        {
+            PalettePanel.Width = 560;
+            PalettePanel.MaxHeight = double.PositiveInfinity;
+        }
+
         (string placeholder, string glyph) = _mode switch
         {
             "snooze" => ("Snooze until… tomorrow 9am, mon, in 2h", "\uE823"),
             "move" => ("Move to folder", "\uE8B7"),
             "label" => ("Add or remove a label", "\uE8EC"),
-            "themes" => ("Choose a theme", "\uE790"),
+            "themes" => ("Search by theme or mode", "\uE790"),
             _ => ("Type a command, mailbox or section", "\uE721"),
         };
 
@@ -470,11 +498,12 @@ public sealed partial class PaletteOverlay : UserControl
             return BuildSnoozeItems(trimmed);
         }
 
+        if (_mode == "themes") return BuildThemeItems(trimmed);
+
         List<PaletteItem> all = _mode switch
         {
             "move" => BuildMoveItems(),
             "label" => BuildLabelItems(),
-            "themes" => BuildThemeItems(string.IsNullOrEmpty(trimmed)),
             _ => BuildCommandItems(),
         };
 
@@ -808,7 +837,7 @@ public sealed partial class PaletteOverlay : UserControl
         return items;
     }
 
-    private List<PaletteItem> BuildThemeItems(bool includeTopActions)
+    private List<PaletteItem> BuildThemeItems(string query)
     {
         var items = new List<PaletteItem>();
         if (_model is null || _themeStore is null) return items;
@@ -816,7 +845,7 @@ public sealed partial class PaletteOverlay : UserControl
         var model = _model;
         var themeStore = _themeStore;
 
-        if (includeTopActions)
+        if (query.Length == 0)
         {
             items.Add(new PaletteItem(
                 Id: "themes-back",
@@ -840,9 +869,8 @@ public sealed partial class PaletteOverlay : UserControl
             }
         }
 
-        foreach (var palette in themeStore.AllPalettes)
+        foreach (var palette in ThemeChoice.Options(themeStore.AllPalettes, query))
         {
-            var captured = palette;
             bool isCurrent =
                 (themeStore.Preference == ThemeModePreference.Dark && themeStore.DarkPalette.Id == palette.Id) ||
                 (themeStore.Preference == ThemeModePreference.Light && themeStore.LightPalette.Id == palette.Id) ||
@@ -853,14 +881,15 @@ public sealed partial class PaletteOverlay : UserControl
                 Id: $"theme-{palette.Id}",
                 Title: palette.Name,
                 IconGlyph: "\uE790",
-                Detail: palette.IsDark ? "Dark" : "Light",
                 Theme: palette,
                 Checked: isCurrent,
                 Run: () =>
                 {
                     _committedTheme = true;
-                    themeStore.PickPalette(captured);
-                    model.ShowToast($"Using {captured.Name}");
+                    themeStore.PickPalette(palette);
+                    model.ShowToast(themeStore.Preference == ThemeModePreference.System
+                        ? $"Using {palette.Name} in Windows {(palette.IsDark ? "dark" : "light")} mode"
+                        : $"Always using {palette.Name}. Choose Match Windows in Settings to switch automatically.");
                 }));
         }
 
@@ -869,13 +898,13 @@ public sealed partial class PaletteOverlay : UserControl
 
     // MARK: - List Rendering & Selection
 
-    private void RebuildList(bool initialOpen = false)
+    private void RebuildList()
     {
         _visibleItems = BuildItems(FilterBox.Text);
 
-        if (initialOpen && _mode == "themes" && _themeStore is not null)
+        if (_mode == "themes" && _themeStore is not null && string.IsNullOrWhiteSpace(FilterBox.Text))
         {
-            string activeId = _themeStore.Active.Id;
+            string activeId = _themeStore.SavedPalette.Id;
             int idx = _visibleItems.FindIndex(item => item.Theme?.Id == activeId);
             _selectedIndex = idx >= 0 ? idx : 0;
         }
@@ -921,8 +950,23 @@ public sealed partial class PaletteOverlay : UserControl
             int capturedIndex = i;
             bool selected = i == _selectedIndex;
 
+            if (item.Theme is { } theme && (i == 0 || _visibleItems[i - 1].Theme?.IsDark != theme.IsDark))
+            {
+                ItemsStack.Children.Add(new TextBlock
+                {
+                    Text = theme.IsDark ? "Dark" : "Light",
+                    Foreground = t.Text2Brush,
+                    FontWeight = FontWeights.SemiBold,
+                    FontSize = 12,
+                    Margin = new Thickness(12, 9, 0, 3),
+                });
+            }
+
             var visual = CreateRowVisual(item, selected, t);
-            visual.Root.PointerEntered += (_, args) =>
+            // Scrolling to the saved theme can put a different row under a stationary pointer.
+            if (_mode != "themes") visual.Root.PointerEntered += SelectUnderPointer;
+            visual.Root.PointerMoved += SelectUnderPointer;
+            void SelectUnderPointer(object sender, PointerRoutedEventArgs args)
             {
                 var pt = args.GetCurrentPoint(OverlayRoot).Position;
                 if (_lastPointerPos is { } prev && Math.Abs(prev.X - pt.X) < 1 && Math.Abs(prev.Y - pt.Y) < 1)
@@ -934,20 +978,7 @@ public sealed partial class PaletteOverlay : UserControl
                 {
                     SetSelection(capturedIndex, scroll: false);
                 }
-            };
-            visual.Root.PointerMoved += (_, args) =>
-            {
-                var pt = args.GetCurrentPoint(OverlayRoot).Position;
-                if (_lastPointerPos is { } prev && Math.Abs(prev.X - pt.X) < 1 && Math.Abs(prev.Y - pt.Y) < 1)
-                {
-                    return;
-                }
-                _lastPointerPos = pt;
-                if (_selectedIndex != capturedIndex)
-                {
-                    SetSelection(capturedIndex, scroll: false);
-                }
-            };
+            }
             visual.Root.PointerPressed += (_, args) =>
             {
                 args.Handled = true;
@@ -962,9 +993,9 @@ public sealed partial class PaletteOverlay : UserControl
 
     private RowVisual CreateRowVisual(PaletteItem item, bool selected, GraphiteTheme t)
     {
-        var grid = new Grid { Height = 36 };
+        var grid = new Grid { Height = item.Theme is null ? 36 : 41 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(item.Theme is null ? 24 : 52) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -981,12 +1012,11 @@ public sealed partial class PaletteOverlay : UserControl
         Grid.SetColumn(caret, 0);
         grid.Children.Add(caret);
 
-        // Leading icon or 3-dot theme swatch
         if (item.Theme is { } theme)
         {
-            var swatch = CreateThemeSwatch(theme, t);
-            Grid.SetColumn(swatch, 1);
-            grid.Children.Add(swatch);
+            var preview = ThemePreview.Inbox(theme, t);
+            Grid.SetColumn(preview, 1);
+            grid.Children.Add(preview);
         }
         else
         {
@@ -1004,23 +1034,24 @@ public sealed partial class PaletteOverlay : UserControl
         }
 
         // Title + optional muted detail
-        var titlePanel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(6, 0, 10, 0),
-        };
-        titlePanel.Children.Add(new TextBlock
+        var title = new TextBlock
         {
             Text = item.Title,
             FontSize = 13,
             Foreground = t.TextBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
-        });
+        };
+        FrameworkElement titleContent = title;
         if (!string.IsNullOrEmpty(item.Detail))
         {
+            var titlePanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            titlePanel.Children.Add(title);
             titlePanel.Children.Add(new TextBlock
             {
                 Text = item.Detail,
@@ -1029,9 +1060,11 @@ public sealed partial class PaletteOverlay : UserControl
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
             });
+            titleContent = titlePanel;
         }
-        Grid.SetColumn(titlePanel, 2);
-        grid.Children.Add(titlePanel);
+        titleContent.Margin = new Thickness(6, 0, 10, 0);
+        Grid.SetColumn(titleContent, 2);
+        grid.Children.Add(titleContent);
 
         // Trailing checkmark and/or shortcut keycaps
         var trailing = new StackPanel
@@ -1086,35 +1119,6 @@ public sealed partial class PaletteOverlay : UserControl
             KeyCaps = keyCaps,
             Item = item,
         };
-    }
-
-    private static FrameworkElement CreateThemeSwatch(GraphiteTheme palette, GraphiteTheme active)
-    {
-        var canvas = new Canvas
-        {
-            Width = 20,
-            Height = 10,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-        };
-
-        Color[] dots = [palette.Bg, palette.Text, palette.Accent];
-        for (int i = 0; i < dots.Length; i++)
-        {
-            var dot = new Ellipse
-            {
-                Width = 8,
-                Height = 8,
-                Fill = new SolidColorBrush(dots[i]),
-                Stroke = active.LineBrush,
-                StrokeThickness = 0.75,
-            };
-            Canvas.SetLeft(dot, i * 5.5);
-            Canvas.SetTop(dot, 1);
-            canvas.Children.Add(dot);
-        }
-
-        return canvas;
     }
 
     private static (Border Box, TextBlock Label) CreateKeyCap(string key, bool focused, GraphiteTheme t)
@@ -1214,6 +1218,7 @@ public sealed partial class PaletteOverlay : UserControl
         {
             _themeStore.EndPreview();
         }
+        RebuildPaletteFooter(_themeStore.Active);
     }
 
     private void ExecuteSelected()
@@ -1334,13 +1339,27 @@ public sealed partial class PaletteOverlay : UserControl
 
     private void RebuildPaletteFooter(GraphiteTheme t)
     {
+        if (_mode == "themes" && _themeStore is { } store)
+        {
+            var item = _selectedIndex >= 0 && _selectedIndex < _visibleItems.Count ? _visibleItems[_selectedIndex] : null;
+            ThemeFooter.Foreground = t.Text2Brush;
+            var action = item?.Id switch
+            {
+                "themes-back" => "Enter returns to commands.",
+                "themes-match-system" => "Enter matches Windows appearance.",
+                _ when item?.Theme is { } theme =>
+                    ThemeChoice.Pick(store.Preference, store.IsSystemDark, theme.IsDark) == ThemeModePreference.System
+                        ? $"Enter uses {theme.Name} in {(theme.IsDark ? "dark" : "light")} mode and keeps matching Windows."
+                        : $"Enter sets {theme.Name} for both modes. Restore Match Windows in Settings.",
+                _ => "",
+            };
+            ThemeFooter.Text = action.Length == 0 ? "Esc cancels." : $"{action}\nEsc cancels.";
+            return;
+        }
+
         PaletteFooterHints.Children.Clear();
         PaletteFooterHints.Children.Add(MakeFooterHint(["↑", "↓"], "select", t));
-        PaletteFooterHints.Children.Add(MakeFooterHint(["↵"], _mode == "themes" ? "apply" : "run", t));
-        if (_mode == "themes")
-        {
-            PaletteFooterHints.Children.Add(MakeFooterHint(["⌫"], "back", t));
-        }
+        PaletteFooterHints.Children.Add(MakeFooterHint(["↵"], "run", t));
         PaletteFooterHints.Children.Add(MakeFooterHint(["Esc"], "close", t));
     }
 
@@ -1382,7 +1401,7 @@ public sealed partial class PaletteOverlay : UserControl
     {
         if (_suppressFilterEvent || !_isOpen || _mode == "help") return;
         _selectedIndex = 0;
-        RebuildList(initialOpen: false);
+        RebuildList();
     }
 
     private void OnHelpFilterTextChanged(object sender, TextChangedEventArgs e)
@@ -1408,40 +1427,4 @@ public sealed partial class PaletteOverlay : UserControl
         "snoozed" => "\uE823",
         _ => "\uE8B7",
     };
-
-    private static string Fold(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return "";
-        string formD = s.Normalize(NormalizationForm.FormD);
-        var sb = new StringBuilder(formD.Length);
-        foreach (char c in formD)
-        {
-            if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
-            {
-                sb.Append(char.ToLowerInvariant(c));
-            }
-        }
-        return sb.ToString();
-    }
-
-    /// <summary>Subsequence match matching apple/Jolta/Palette.swift: prefix > substring > tight subsequence.</summary>
-    private static int? ScoreMatch(string haystack, string needle)
-    {
-        if (string.IsNullOrEmpty(needle)) return 0;
-        if (haystack.StartsWith(needle, StringComparison.Ordinal)) return 1000 - haystack.Length;
-        if (haystack.Contains(needle, StringComparison.Ordinal)) return 500 - haystack.Length;
-
-        int score = 0;
-        int idx = 0;
-        int last = -2;
-        foreach (char c in needle)
-        {
-            int found = haystack.IndexOf(c, idx);
-            if (found < 0) return null;
-            if (found == last + 1) score += 5;
-            last = found;
-            idx = found + 1;
-        }
-        return score - haystack.Length;
-    }
 }
