@@ -686,8 +686,13 @@ final class ThreadRowView: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 8, dy: 0)
         Theme.fill.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 0), xRadius: Theme.radiusRow, yRadius: Theme.radiusRow).fill()
+        NSBezierPath(roundedRect: rect, xRadius: Theme.radiusRow, yRadius: Theme.radiusRow).fill()
+        if table?.pickCursor != nil || (table?.numberOfSelectedRows ?? 0) > 1 {
+            Theme.accent.setStroke()
+            NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: Theme.radiusRow, yRadius: Theme.radiusRow).stroke()
+        }
         drawSlot()
     }
 
@@ -890,7 +895,7 @@ final class ThreadCell: NSTableCellView, NSViewToolTipOwner {
             line.append(NSAttributedString(string: " "))
         }
         line.append(NSAttributedString(string: r.subject.isEmpty ? "(no subject)" : r.subject, attributes: [
-            .font: Theme.font(size, weight: unread ? .semibold : .regular),
+            .font: Theme.font(size, weight: unread ? .semibold : .medium),
             .foregroundColor: unread ? Theme.text : Theme.text2,
         ]))
         if !r.snippet.isEmpty {

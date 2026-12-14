@@ -117,6 +117,7 @@ public sealed class ThreadItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UnreadDotVisibility)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(VipVisibility)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RowBackground)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PickBorder)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PrimaryBrush)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SecondaryBrush)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TertiaryBrush)));
@@ -137,6 +138,7 @@ public sealed class ThreadItem : INotifyPropertyChanged
     public Visibility UnreadDotVisibility => !ShowsCaret && !IsVip && IsUnread ? Visibility.Visible : Visibility.Collapsed;
 
     public Brush RowBackground => (_isFocused || _isPicked) ? _theme.FocusFillBrush : _theme.TransparentBrush;
+    public Brush PickBorder => _isPicked ? _theme.AccentBrush : _theme.TransparentBrush;
     public Brush PrimaryBrush => IsUnread ? _theme.TextBrush : _theme.Text2Brush;
     public Brush SecondaryBrush => _theme.Text2Brush;
     public Brush TertiaryBrush => _theme.Text3Brush;
@@ -145,6 +147,7 @@ public sealed class ThreadItem : INotifyPropertyChanged
     public Brush StarBrush => _theme.StarBrush;
     public Brush SeparatorBrush => _theme.Line2Brush;
     public Brush ChipBorderBrush => _theme.LineBrush;
+    public FontWeight SubjectWeight => IsUnread ? FontWeights.SemiBold : FontWeights.Medium;
     public FontWeight RowWeight => IsUnread ? FontWeights.SemiBold : FontWeights.Normal;
 }
 

@@ -128,7 +128,19 @@ public static class OmarchyPalettes
     private static GraphiteTheme BuildSettledTheme(OmarchyDef o)
     {
         uint bg = o.Background;
-        uint fg = o.Foreground;
+        uint fg = o.Id switch
+        {
+            "rose-pine" => 0x393449,
+            "catppuccin-frappe" => 0xEDF0FF,
+            "catppuccin-latte" => 0x36394E,
+            "nord" => 0xECF1FA,
+            "catppuccin-macchiato" => 0xDCE2FF,
+            "everforest" => 0xF1E5C9,
+            "gruvbox" => 0xF3DAAF,
+            "miasma" => 0xD0D0BD,
+            "tokyo-night" => 0xC4CDF5,
+            _ => o.Foreground,
+        };
         bool dark = o.IsDark;
 
         // Last Horizon and Solitude give no lighter surface, so lift slightly toward foreground.
@@ -137,14 +149,14 @@ public static class OmarchyPalettes
         uint side = o.DarkBackground;
         uint reader = dark ? Mix(bg, lifted, 0.3) : Mix(bg, 0xFFFFFF, 0.5);
         uint raise = dark ? lifted : Mix(bg, 0xFFFFFF, 0.7);
-        uint line = Mix(bg, fg, 0.12);
-        uint line2 = Mix(bg, fg, 0.07);
+        uint line = Mix(bg, fg, o.Id == "vantablack" ? 0.27 : 0.12);
+        uint line2 = Mix(bg, fg, o.Id == "vantablack" ? 0.19 : 0.07);
         uint text = fg;
         uint text2 = Mix(fg, bg, 0.3);
         uint text3 = Mix(fg, bg, 0.45);
-        uint accent = o.Accent;
+        uint accent = o.Id == "kanagawa" ? o.Blue : o.Accent;
         uint star = o.Yellow;
-        uint accentText = o.Accent;
+        uint accentText = accent;
         uint kbd = Mix(bg, fg, 0.13);
         uint kbdText = Mix(fg, bg, 0.3);
         const uint danger = 0xC9302C;
@@ -153,7 +165,7 @@ public static class OmarchyPalettes
 
         ReadOnlySpan<uint> surfaces = [bg, side, reader, raise];
 
-        double fillAlpha = FindTintAlpha(surfaces, text, 1.12);
+        double fillAlpha = FindTintAlpha(surfaces, text, 1.22);
         double hoverAlpha = FindTintAlpha(surfaces, text, 1.05);
 
         uint[] backdrops =
@@ -165,6 +177,7 @@ public static class OmarchyPalettes
 
         text2 = Readable(text2, text, backdrops, 4.5);
         text3 = Readable(text3, text, backdrops, 4.5);
+        text2 = Readable(text2, text, [text3], 1.22);
         accentText = Readable(accentText, text, backdrops, 4.5);
         dangerText = Readable(dangerText, text, backdrops, 4.5);
         warningText = Readable(warningText, text, backdrops, 4.5);

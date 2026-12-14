@@ -260,6 +260,7 @@
                                                 Background="Transparent" IsHitTestVisible="False" />
                                         <Border Margin="8,0" CornerRadius="8"
                                                 Background="{x:Bind RowBackground, Mode=OneWay}"
+                                                BorderBrush="{x:Bind PickBorder, Mode=OneWay}" BorderThickness="1"
                                                 IsHitTestVisible="False" />
 
                                         <Grid>
@@ -337,7 +338,7 @@
                                                 <local:SubjectSnippetView Grid.Column="1"
                                                                           Subject="{x:Bind SubjectDisplay, Mode=OneWay}"
                                                                           Snippet="{x:Bind SnippetDisplay, Mode=OneWay}"
-                                                                          SubjectWeight="{x:Bind RowWeight, Mode=OneWay}"
+                                                                          SubjectWeight="{x:Bind SubjectWeight, Mode=OneWay}"
                                                                           PrimaryBrush="{x:Bind PrimaryBrush, Mode=OneWay}"
                                                                           TertiaryBrush="{x:Bind TertiaryBrush, Mode=OneWay}" />
                                             </Grid>
