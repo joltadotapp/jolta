@@ -17,6 +17,17 @@ func check(_ theme: ThemePalette, _ what: String, _ a: UInt32, _ b: UInt32, atLe
     }
 }
 
+let additions: [String: ThemeMode] = [
+    "graphite-paper": .light, "glacier": .light,
+    "high-contrast-light": .light, "high-contrast-dark": .dark,
+]
+for (id, mode) in additions where ThemePalette.named(id)?.mode != mode {
+    failures.append("Missing \(mode) theme \(id)")
+}
+if Set(ThemePalette.all.map(\.id)).count != ThemePalette.all.count {
+    failures.append("Theme IDs must be unique")
+}
+
 for theme in ThemePalette.all {
     let t = theme.tokens
     let plain: [(String, UInt32)] = [("bg", t.bg), ("side", t.side), ("reader", t.reader), ("raise", t.raise)]
@@ -34,7 +45,7 @@ for theme in ThemePalette.all {
         check(theme, "warningText on \(name)", t.warningText, surface, atLeast: textRatio)
     }
     for (name, surface) in plain {
-        check(theme, "fill against \(name)", t.filled(surface), surface, atLeast: 1.1)
+        check(theme, "fill against \(name)", t.filled(surface), surface, atLeast: 1.2)
         check(theme, "hover against \(name)", t.hovered(surface), surface, atLeast: 1.04)
         check(theme, "line against \(name)", t.line, surface, atLeast: 1.1)
     }
@@ -42,10 +53,21 @@ for theme in ThemePalette.all {
     check(theme, "kbdText on kbd", t.kbdText, t.kbd, atLeast: textRatio)
     check(theme, "onAccent on accent", t.onAccent, t.accent, atLeast: textRatio)
     check(theme, "white on danger", 0xFFFFFF, t.danger, atLeast: textRatio)
-    // The steps of the text scale stay apart, so secondary text still looks
-    // secondary. Themes whose own text is about 7:1 (Catppuccin Latte and
-    // Frappé, Rose Pine) leave little room above the 4.5 the dimmest text needs.
-    check(theme, "text against text3", t.text, t.text3, atLeast: 1.15)
+    for (name, surface) in plain {
+        check(theme, "selection against hover on \(name)", t.filled(surface), t.hovered(surface), atLeast: 1.12)
+    }
+    check(theme, "primary against secondary", t.text, t.text2, atLeast: 1.18)
+    check(theme, "secondary against preview", t.text2, t.text3, atLeast: 1.18)
+    if contrast(t.text, t.bg) <= contrast(t.text2, t.bg) || contrast(t.text2, t.bg) <= contrast(t.text3, t.bg) {
+        failures.append("\(theme.name): text hierarchy is reversed")
+    }
+    if t.accent == t.text { failures.append("\(theme.name): focus matches the text") }
+    if theme.id.hasPrefix("high-contrast-") {
+        for (name, surface) in plain + selected + hovered {
+            check(theme, "high contrast preview on \(name)", t.text3, surface, atLeast: 7)
+        }
+        check(theme, "high contrast divider", t.line, t.bg, atLeast: 3)
+    }
 }
 
 // The same themes as macOS's Increase Contrast shows them: the dimmer text
