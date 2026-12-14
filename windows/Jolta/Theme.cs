@@ -6,13 +6,6 @@ using Windows.UI.ViewManagement;
 
 namespace Jolta;
 
-public enum ThemeModePreference
-{
-    System,
-    Dark,
-    Light,
-}
-
 public enum ReadingSize
 {
     Small,
@@ -518,16 +511,11 @@ public sealed class ThemeStore
 
     public void PickPalette(GraphiteTheme palette)
     {
+        Preference = ThemeChoice.Pick(Preference, IsSystemDark, palette.IsDark);
         if (palette.IsDark)
-        {
             DarkPalette = palette;
-            Preference = ThemeModePreference.Dark;
-        }
         else
-        {
             LightPalette = palette;
-            Preference = ThemeModePreference.Light;
-        }
         PreviewPalette = null;
         Changed?.Invoke();
     }
