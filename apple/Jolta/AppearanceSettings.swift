@@ -108,7 +108,7 @@ struct AppearanceSettings: View {
 
     private func themeOptions(_ row: Row) -> some View {
         ForEach(themes(row)) { theme in
-            Label { Text(theme.name) } icon: { Image(nsImage: theme.inboxPreview).renderingMode(.original) }
+            Label { Text(theme.name) } icon: { Image(nsImage: theme.menuPreview).renderingMode(.original) }
                 .tag(theme.id)
         }
     }
@@ -144,6 +144,14 @@ struct AppearanceSettings: View {
 }
 
 extension ThemePalette {
+    fileprivate var menuPreview: NSImage {
+        let preview = inboxPreview
+        return NSImage(size: NSSize(width: 36, height: 18), flipped: false) { bounds in
+            preview.draw(in: bounds.divided(atDistance: 30, from: .minXEdge).slice)
+            return true
+        }
+    }
+
     var inboxPreview: NSImage {
         let t = tokens
         return NSImage(size: NSSize(width: 44, height: 26), flipped: true) { bounds in

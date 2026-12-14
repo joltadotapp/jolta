@@ -114,12 +114,29 @@ public sealed partial class PaletteOverlay : UserControl
     private LabelChoice[] _cachedLabels = [];
     private long? _labelThreadId;
     private Point? _lastPointerPos;
+    private readonly SolidColorBrush _filterText = new();
+    private readonly SolidColorBrush _filterPlaceholder = new();
 
     public bool IsOpen => _isOpen;
 
     public PaletteOverlay()
     {
         InitializeComponent();
+        // The focused TextBox keeps the brush it resolved when focus entered.
+        var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        FilterBox.Foreground = _filterText;
+        FilterBox.Resources["TextControlForeground"] = _filterText;
+        FilterBox.Resources["TextControlForegroundPointerOver"] = _filterText;
+        FilterBox.Resources["TextControlForegroundFocused"] = _filterText;
+        FilterBox.Resources["TextControlPlaceholderForeground"] = _filterPlaceholder;
+        FilterBox.Resources["TextControlPlaceholderForegroundPointerOver"] = _filterPlaceholder;
+        FilterBox.Resources["TextControlPlaceholderForegroundFocused"] = _filterPlaceholder;
+        FilterBox.Resources["TextControlBackground"] = transparent;
+        FilterBox.Resources["TextControlBackgroundPointerOver"] = transparent;
+        FilterBox.Resources["TextControlBackgroundFocused"] = transparent;
+        FilterBox.Resources["TextControlBorderBrush"] = transparent;
+        FilterBox.Resources["TextControlBorderBrushPointerOver"] = transparent;
+        FilterBox.Resources["TextControlBorderBrushFocused"] = transparent;
         SizeChanged += (_, _) =>
         {
             if (_isOpen && _mode == "themes")
@@ -354,19 +371,8 @@ public sealed partial class PaletteOverlay : UserControl
 
         HeaderGrid.BorderBrush = t.Line2Brush;
         HeaderIcon.Foreground = t.Text3Brush;
-        FilterBox.Foreground = t.TextBrush;
-        FilterBox.Resources["TextControlForeground"] = t.TextBrush;
-        FilterBox.Resources["TextControlForegroundPointerOver"] = t.TextBrush;
-        FilterBox.Resources["TextControlForegroundFocused"] = t.TextBrush;
-        FilterBox.Resources["TextControlPlaceholderForeground"] = t.Text3Brush;
-        FilterBox.Resources["TextControlPlaceholderForegroundPointerOver"] = t.Text3Brush;
-        FilterBox.Resources["TextControlPlaceholderForegroundFocused"] = t.Text3Brush;
-        FilterBox.Resources["TextControlBackground"] = t.TransparentBrush;
-        FilterBox.Resources["TextControlBackgroundPointerOver"] = t.TransparentBrush;
-        FilterBox.Resources["TextControlBackgroundFocused"] = t.TransparentBrush;
-        FilterBox.Resources["TextControlBorderBrush"] = t.TransparentBrush;
-        FilterBox.Resources["TextControlBorderBrushPointerOver"] = t.TransparentBrush;
-        FilterBox.Resources["TextControlBorderBrushFocused"] = t.TransparentBrush;
+        _filterText.Color = t.Text;
+        _filterPlaceholder.Color = t.Text3;
         ContextSubjectText.Foreground = t.Text3Brush;
 
         PaletteFooterGrid.BorderBrush = t.Line2Brush;
@@ -411,9 +417,7 @@ public sealed partial class PaletteOverlay : UserControl
         PalettePanel.HorizontalAlignment = themes ? HorizontalAlignment.Left : HorizontalAlignment.Center;
         PalettePanel.Margin = themes ? new Thickness(8) : new Thickness(24, 92, 24, 24);
         ListScrollViewer.MaxHeight = themes ? 620 : 380;
-        PaletteFooterGrid.Height = themes ? double.NaN : 34;
-        PaletteFooterHints.Visibility = themes ? Visibility.Collapsed : Visibility.Visible;
-        ThemeFooter.Visibility = themes ? Visibility.Visible : Visibility.Collapsed;
+        PaletteFooterHints.Spacing = themes ? 8 : 14;
         if (themes)
             FitThemePanel();
         else
@@ -1339,25 +1343,25 @@ public sealed partial class PaletteOverlay : UserControl
 
     private void RebuildPaletteFooter(GraphiteTheme t)
     {
+        PaletteFooterHints.Children.Clear();
         if (_mode == "themes" && _themeStore is { } store)
         {
             var item = _selectedIndex >= 0 && _selectedIndex < _visibleItems.Count ? _visibleItems[_selectedIndex] : null;
-            ThemeFooter.Foreground = t.Text2Brush;
             var action = item?.Id switch
             {
-                "themes-back" => "Enter returns to commands.",
-                "themes-match-system" => "Enter matches Windows appearance.",
+                "themes-back" => "Back to commands",
+                "themes-match-system" => "Match Windows",
                 _ when item?.Theme is { } theme =>
                     ThemeChoice.Pick(store.Preference, store.IsSystemDark, theme.IsDark) == ThemeModePreference.System
-                        ? $"Enter uses {theme.Name} in {(theme.IsDark ? "dark" : "light")} mode and keeps matching Windows."
-                        : $"Enter sets {theme.Name} for both modes. Restore Match Windows in Settings.",
-                _ => "",
+                        ? theme.IsDark ? "Use in dark mode" : "Use in light mode"
+                        : "Use in both modes",
+                _ => null,
             };
-            ThemeFooter.Text = action.Length == 0 ? "Esc cancels." : $"{action}\nEsc cancels.";
+            if (action is not null) PaletteFooterHints.Children.Add(MakeFooterHint(["↵"], action, t));
+            PaletteFooterHints.Children.Add(MakeFooterHint(["Esc"], "Cancel", t));
             return;
         }
 
-        PaletteFooterHints.Children.Clear();
         PaletteFooterHints.Children.Add(MakeFooterHint(["↑", "↓"], "select", t));
         PaletteFooterHints.Children.Add(MakeFooterHint(["↵"], "run", t));
         PaletteFooterHints.Children.Add(MakeFooterHint(["Esc"], "close", t));

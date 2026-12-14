@@ -61,7 +61,7 @@ struct PaletteView: View {
         case .snippets: "Insert a snippet"
         case .move: "Move to folder"
         case .label: "Add or remove a label"
-        case .themes: "Choose a theme"
+        case .themes: "Search by theme or mode"
         case .accounts: "Add an account"
         case .quickEvent, .goToDate: ""
         }
