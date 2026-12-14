@@ -85,23 +85,32 @@ struct AppearanceSettings: View {
 
     private func themes(_ row: Row) -> [ThemePalette] {
         switch row {
-        case .light: ThemePalette.all.filter { $0.mode == .light }
-        case .dark: ThemePalette.all.filter { $0.mode == .dark }
-        case .always, .follow, .textSize: ThemePalette.all
+        case .light: ThemePalette.pickerOrder.filter { $0.mode == .light }
+        case .dark: ThemePalette.pickerOrder.filter { $0.mode == .dark }
+        case .always, .follow, .textSize: ThemePalette.pickerOrder
         }
     }
 
     private func themeRow(_ row: Row, title: String, detail: String, selected: ThemePalette) -> some View {
         SettingsRow(title: title, detail: detail) {
             Picker(title, selection: Binding(get: { selected.id }, set: { id in ThemePalette.named(id).map { choose($0, in: row) } })) {
-                ForEach(themes(row)) { theme in
-                    Label { Text(theme.name) } icon: { Image(nsImage: Self.swatchImage(theme)).renderingMode(.original) }
-                        .tag(theme.id)
+                if row == .always {
+                    Section("Dark") { themeOptions(.dark) }
+                    Section("Light") { themeOptions(.light) }
+                } else {
+                    themeOptions(row)
                 }
             }
             .settingsMenu()
         }
         .modifier(MarkedSettingsRow(on: focused && current == row))
+    }
+
+    private func themeOptions(_ row: Row) -> some View {
+        ForEach(themes(row)) { theme in
+            Label { Text(theme.name) } icon: { Image(nsImage: theme.inboxPreview).renderingMode(.original) }
+                .tag(theme.id)
+        }
     }
 
     private func choose(_ theme: ThemePalette, in row: Row) {
@@ -132,22 +141,35 @@ struct AppearanceSettings: View {
         guard let i = list.firstIndex(where: { $0 == selected }) else { return }
         choose(list[min(max(i + step, 0), list.count - 1)], in: current)
     }
+}
 
-    /// A menu item shows an image rather than a view, so the swatch is drawn
-    /// as one, with room after it because the menu sets the name right beside it.
-    private static func swatchImage(_ theme: ThemePalette) -> NSImage {
-        let image = NSImage(size: NSSize(width: 23, height: 8), flipped: false) { _ in
-            for (i, color) in [theme.tokens.bg, theme.tokens.text, theme.tokens.accent].enumerated() {
-                let dot = NSBezierPath(ovalIn: NSRect(x: CGFloat(i) * 5 + 0.5, y: 0.5, width: 7, height: 7))
+extension ThemePalette {
+    var inboxPreview: NSImage {
+        let t = tokens
+        return NSImage(size: NSSize(width: 44, height: 26), flipped: true) { bounds in
+            func block(_ color: UInt32, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, radius: CGFloat = 0.5) {
                 NSColor(hex: color).setFill()
-                dot.fill()
-                NSColor.separatorColor.setStroke()
-                dot.stroke()
+                NSBezierPath(roundedRect: NSRect(x: x, y: y, width: w, height: h), xRadius: radius, yRadius: radius).fill()
             }
+
+            let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+            edge.addClip()
+            block(t.bg, 0, 0, 44, 26)
+            block(t.side, 0, 0, 10, 26)
+            block(t.accent, 2, 4, 6, 3, radius: 1.5)
+            for y: CGFloat in [10, 13, 16] { block(t.text3, 3, y, 4, 1) }
+            block(t.filled(t.bg), 11, 9, 32, 8, radius: 2)
+            block(t.accent, 11, 10, 1.5, 6)
+            for y: CGFloat in [4, 11, 19] {
+                block(t.text, 16, y, y == 11 ? 14 : 10, 1.5)
+                block(t.text3, 16, y + 3, y == 19 ? 18 : 22, 1)
+            }
+            block(t.accent, 13, 4, 2, 2, radius: 1)
+            block(t.star, 37, 11, 2, 2, radius: 1)
+            NSColor(hex: t.text, alpha: 0.18).setStroke()
+            edge.stroke()
             return true
         }
-        image.isTemplate = false
-        return image
     }
 }
 

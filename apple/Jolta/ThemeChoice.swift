@@ -62,6 +62,12 @@ nonisolated struct ThemeChoice: Equatable, Sendable {
         if always == nil && theme.mode == system { set(theme) } else { showAlways(theme) }
     }
 
+    func pickLabel(_ theme: ThemePalette, system: ThemeMode) -> String {
+        var next = self
+        next.pick(theme, system: system)
+        return next.fixed == nil ? "Use in \(theme.mode.rawValue) mode" : "Always use this theme"
+    }
+
     // MARK: Saving
 
     private static func key(_ prefix: String) -> String { prefix + "Theme" }
@@ -105,5 +111,19 @@ nonisolated struct ThemeChoice: Equatable, Sendable {
     static func forget(_ defaults: UserDefaults, prefix: String) {
         defaults.removeObject(forKey: key(prefix))
         for mode in [ThemeMode.light, .dark] { defaults.removeObject(forKey: legacyKey(mode, prefix)) }
+    }
+}
+
+nonisolated extension ThemePalette {
+    static let pickerOrder: [ThemePalette] = [ThemeMode.dark, .light].flatMap { mode in
+        let featured = mode == .dark
+            ? ["graphite-dark", "nord", "kanagawa"]
+            : ["graphite-light", "graphite-paper", "flexoki-light", "glacier"]
+        return all.filter { $0.mode == mode }.sorted { a, b in
+            let left = featured.firstIndex(of: a.id) ?? featured.count
+            let right = featured.firstIndex(of: b.id) ?? featured.count
+            if left != right { return left < right }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
     }
 }

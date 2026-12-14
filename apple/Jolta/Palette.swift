@@ -88,7 +88,7 @@ struct PaletteView: View {
         case .move: all = moveItems
         case .label: all = labelItems
         case .snippets: all = snippetItems
-        case .themes: all = themeItems
+        case .themes: return themeItems
         case .accounts: all = accountItems
         case .quickEvent, .goToDate: return []
         }
@@ -224,8 +224,6 @@ struct PaletteView: View {
         return out
     }
 
-    /// Graphite, then Omarchy's themes by name. Choosing one shows it at
-    /// once (`ThemeChoice.pick`).
     private var themeItems: [PaletteItem] {
         let store = ThemeStore.shared
         var out: [PaletteItem] = []
@@ -235,9 +233,14 @@ struct PaletteView: View {
             })
             if let match = matchMacOSItem { out.append(match) }
         }
-        for theme in ThemePalette.all {
-            out.append(PaletteItem(id: "theme-\(theme.id)", title: theme.name, detail: theme.mode == .dark ? "Dark" : "Light",
-                                   icon: "paintpalette", theme: theme) { [model] in
+        let words = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).split(separator: " ")
+        for theme in ThemePalette.pickerOrder {
+            let name = theme.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            let appearance = theme.mode.rawValue + " mode"
+            guard words.allSatisfy({ word in
+                appearance.contains(word) || score(name, String(word)) != nil
+            }) else { continue }
+            out.append(PaletteItem(id: "theme-\(theme.id)", title: theme.name, icon: "paintpalette", theme: theme) { [model] in
                 if store.pick(theme) {
                     model.notify("Always using \(theme.name). Match macOS again in Settings › Appearance.")
                 }
@@ -333,6 +336,14 @@ struct PaletteView: View {
         return score - haystack.count
     }
 
+    private func returnLabel(_ item: PaletteItem) -> String {
+        if let theme = item.theme {
+            let store = ThemeStore.shared
+            return store.choice.pickLabel(theme, system: store.systemMode)
+        }
+        return item.keepsOpen ? "Back to commands" : "Match macOS"
+    }
+
     var body: some View {
         let list = items
         let previewed = list.indices.contains(selected) ? list[selected].theme : nil
@@ -367,6 +378,15 @@ struct PaletteView: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(Array(list.enumerated()), id: \.element.id) { i, item in
+                            if let appearance = item.theme?.mode, i == 0 || list[i - 1].theme?.mode != appearance {
+                                Label(appearance == .dark ? "Dark" : "Light", systemImage: appearance == .dark ? "moon" : "sun.max")
+                                    .font(.system(size: Theme.small, weight: .medium))
+                                    .foregroundStyle(Color(Theme.text3))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 18)
+                                    .padding(.top, 10)
+                                    .padding(.bottom, 5)
+                            }
                             Button { selected = i; choose(list) } label: { row(item, on: i == selected) }
                                 .buttonStyle(.plain)
                                 .id(i)
@@ -387,18 +407,30 @@ struct PaletteView: View {
                         }
                     }
                     .padding(.vertical, 8)
+                    .id("results")
                 }
-                .frame(maxHeight: 380)
-                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxHeight: mode == .themes ? 620 : 380)
+                .fixedSize(horizontal: false, vertical: mode != .themes)
+                .onChange(of: text) {
+                    if mode == .themes { proxy.scrollTo("results", anchor: .top) }
+                }
                 .onChange(of: selected) { _, i in
                     if pointerSelected { pointerSelected = false } else { proxy.scrollTo(i) }
                 }
             }
 
-            HStack(spacing: 16) {
-                HStack(spacing: 5) { KeyCap(key: "↑"); KeyCap(key: "↓"); Text("select") }
-                HStack(spacing: 5) { KeyCap(key: "↩"); Text("run") }
-                HStack(spacing: 5) { KeyCap(key: "esc"); Text("close") }
+            HStack(spacing: mode == .themes ? 6 : 16) {
+                if mode == .themes {
+                    if list.indices.contains(selected) {
+                        HStack(spacing: 5) { KeyCap(key: "↩"); Text(returnLabel(list[selected])) }
+                    }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 5) { KeyCap(key: "esc"); Text("Cancel") }
+                } else {
+                    HStack(spacing: 5) { KeyCap(key: "↑"); KeyCap(key: "↓"); Text("select") }
+                    HStack(spacing: 5) { KeyCap(key: "↩"); Text("run") }
+                    HStack(spacing: 5) { KeyCap(key: "esc"); Text("close") }
+                }
             }
             .font(.system(size: Theme.small))
             .foregroundStyle(Color(Theme.text3))
@@ -407,7 +439,7 @@ struct PaletteView: View {
             .frame(height: 36)
             .overlay(alignment: .top) { Rectangle().fill(Color(Theme.line2)).frame(height: 1) }
         }
-        .frame(width: 560)
+        .frame(width: mode == .themes ? 284 : 560)
         .clipShape(RoundedRectangle(cornerRadius: Theme.radiusPanel))
         .panel()
         // The editor of a message being written takes the keyboard back on
@@ -432,20 +464,22 @@ struct PaletteView: View {
     private func row(_ item: PaletteItem, on: Bool) -> some View {
         HStack(spacing: 12) {
             if let theme = item.theme {
-                ThemeSwatch(theme: theme).frame(width: 18)
+                Image(nsImage: theme.inboxPreview).resizable().frame(width: 55, height: 32.5).accessibilityHidden(true)
             } else {
                 Image(systemName: item.icon).frame(width: 18).foregroundStyle(Color(Theme.text3))
             }
-            Text(item.title).foregroundStyle(Color(Theme.text)).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).foregroundStyle(Color(Theme.text)).lineLimit(1)
+                if let theme = item.theme, let use = ThemeStore.shared.choice.use(of: theme) {
+                    Label(use.label, systemImage: "checkmark")
+                        .font(.system(size: Theme.small))
+                        .foregroundStyle(Color(Theme.text2))
+                }
+            }
             if !item.detail.isEmpty {
                 Text(item.detail).font(.system(size: 12)).foregroundStyle(Color(Theme.text3)).lineLimit(1)
             }
             Spacer()
-            if let theme = item.theme, let use = ThemeStore.shared.choice.use(of: theme) {
-                HStack(spacing: 4) { Image(systemName: "checkmark"); Text(use.label) }
-                    .font(.system(size: Theme.small))
-                    .foregroundStyle(Color(Theme.text3))
-            }
             if item.checked {
                 Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color(Theme.text2))
             }
@@ -455,7 +489,7 @@ struct PaletteView: View {
         }
         .font(.system(size: 13))
         .padding(.horizontal, 10)
-        .frame(height: 36)
+        .frame(height: item.theme == nil ? 36 : 46)
         .selectedRow(on)
         .padding(.horizontal, 8)
         .contentShape(Rectangle())

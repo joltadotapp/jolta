@@ -889,7 +889,7 @@ final class Journeys: XCTestCase {
             if let image = shot.image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 let scale = Double(image.width) / window.frame.width
                 // Sample the list clear of the theme picker and its shadow.
-                let x = Int(332 * scale), y = Int((window.frame.height - 140) * scale)
+                let x = Int((window.frame.width >= 1092 ? 420 : 220) * scale), y = Int((window.frame.height - 140) * scale)
                 if let c = NSBitmapImageRep(cgImage: image).colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
                     color = [c.redComponent, c.greenComponent, c.blueComponent].map { Int(($0 * 255).rounded()) }
                 }

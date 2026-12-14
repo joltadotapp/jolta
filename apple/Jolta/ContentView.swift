@@ -66,11 +66,11 @@ struct ContentView: View {
         // Each overlay animates inside its own stack, so what a command
         // changes in the window behind doesn't move with the panel.
         .overlay {
-            let dimmed = model.palette != nil || model.showsHelp || model.findTime != nil
+            let presented = model.palette != nil || model.showsHelp || model.findTime != nil
             ZStack {
-                if dimmed {
-                    // Light while picking a theme, so the preview behind the palette shows.
-                    Color.black.opacity(model.palette == .themes ? 0.08 : 0.35)
+                if presented {
+                    Color.black.opacity(model.palette == .themes ? 0 : 0.35)
+                        .contentShape(Rectangle())
                         .ignoresSafeArea()
                         .onTapGesture {
                             model.palette = nil
@@ -81,7 +81,7 @@ struct ContentView: View {
                         .transition(.opacity)
                 }
             }
-            .animation(Theme.quick, value: dimmed)
+            .animation(Theme.quick, value: presented)
         }
         .overlay {
             ZStack {
@@ -98,6 +98,13 @@ struct ContentView: View {
                         .id(mode)
                         .padding(.top, 110)
                         .transition(.panel())
+                } else if model.palette == .themes {
+                    let leading = model.sidebarFits && !model.sidebarCollapsed
+                    PaletteView(model: model, mode: .themes)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leading ? .leading : .trailing)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 42)
+                        .transition(.opacity)
                 } else if let mode = model.palette {
                     PaletteView(model: model, mode: mode)
                         .id(mode)
