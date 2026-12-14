@@ -39,7 +39,7 @@ final class Journeys: XCTestCase {
     }
 
     /// A palette row by any of its texts: VoiceOver reads a row as one
-    /// button labelled with them all ("Graphite Dark, Dark, Dark mode").
+    /// button labelled with them all ("Graphite Dark, Dark mode").
     private func paletteRow(_ app: XCUIApplication, _ string: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", string)).firstMatch
     }
@@ -888,8 +888,8 @@ final class Journeys: XCTestCase {
             color = []
             if let image = shot.image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 let scale = Double(image.width) / window.frame.width
-                // Left edge of the list column, under the rows and above the toasts.
-                let x = Int((232 + 12) * scale), y = Int((window.frame.height - 140) * scale)
+                // Sample the list clear of the theme picker and its shadow.
+                let x = Int(332 * scale), y = Int((window.frame.height - 140) * scale)
                 if let c = NSBitmapImageRep(cgImage: image).colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
                     color = [c.redComponent, c.greenComponent, c.blueComponent].map { Int(($0 * 255).rounded()) }
                 }
@@ -918,14 +918,29 @@ final class Journeys: XCTestCase {
         app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Type a command, mailbox or section")).firstMatch
     }
 
-    /// The theme list opens on the theme in use; two rows down is the first
-    /// Omarchy theme of the Mac's own mode (Catppuccin or Catppuccin Latte).
+    func testThemeSearchByAppearance() throws {
+        let app = try launch()
+        openThemes(app)
+        app.typeText("dark mode")
+        XCTAssertTrue(paletteRow(app, "Nord").waitForExistence(timeout: 5))
+        XCTAssertFalse(paletteRow(app, "Graphite Light").exists)
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.return, modifierFlags: [])
+        openThemes(app)
+        XCTAssertTrue(paletteRow(app, "Nord").isHittable)
+        XCTAssertTrue(paletteRow(app, "Nord").label.contains("Dark mode") || paletteRow(app, "Nord").label.contains("Always"))
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     func testThemePreviewAndChoose() throws {
         let app = try launch()
         let graphite = listColor(app, "Graphite, palette closed")
 
         openThemes(app)
-        let listed = listColor(app, "Theme list open on Graphite")
+        let listed = listColor(app, "Theme list open on Graphite") { self.distance($0, graphite) <= 3 }
+        XCTAssertLessThanOrEqual(distance(listed, graphite), 3, "the picker leaves the list undimmed")
+        let mode = luminance(graphite) < 0.5 ? "dark" : "light"
+        XCTAssertTrue(text(app, "Use in \(mode) mode").waitForExistence(timeout: 5))
         app.typeKey(.downArrow, modifierFlags: [])
         app.typeKey(.downArrow, modifierFlags: [])
         let previewed = listColor(app, "Previewing the theme two rows down") { self.distance($0, listed) > 6 }
@@ -947,7 +962,10 @@ final class Journeys: XCTestCase {
 
         openThemes(app)
         XCTAssertTrue(paletteRow(app, "Dark mode").exists && paletteRow(app, "Light mode").exists, "the theme list marks the theme for each appearance")
-        for _ in 0..<5 { app.typeKey(.upArrow, modifierFlags: []) }
+        for _ in 0..<40 {
+            if text(app, "Back to commands").exists { break }
+            app.typeKey(.upArrow, modifierFlags: [])
+        }
         app.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(paletteRow(app, "Back to Commands").waitForNonExistence(timeout: 5), "Enter on Back to Commands leaves the theme list")
         XCTAssertTrue(commandField(app).waitForExistence(timeout: 5), "the palette shows the commands again")
@@ -971,6 +989,7 @@ final class Journeys: XCTestCase {
 
         openThemes(app)
         app.typeText(other)
+        XCTAssertTrue(text(app, "Always use this theme").waitForExistence(timeout: 5))
         app.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(text(app, "Always using \(other).").waitForExistence(timeout: 5), "a toast says the theme now shows always")
         let always = listColor(app, "\(other), always") { self.distance($0, graphite) > 40 }
