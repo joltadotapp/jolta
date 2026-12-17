@@ -1027,6 +1027,23 @@ input[value^="a"] { background: url(http://evil.test/5) }
     }
 
     #[test]
+    fn newsletter_colors_follow_the_reader_scheme() {
+        let raw = b"Content-Type: text/html\r\n\r\n<style>:root { color-scheme: light; supported-color-schemes: light }</style>            <table bgcolor='#ffffff'><tr><td style='COLOR-SCHEME: light only !important; color:#141312'>Text</td></tr></table>";
+        let html = render_thread(&[view(raw)], "").html;
+        assert!(!html.to_ascii_lowercase().contains("color-scheme:"));
+        assert!(!html.contains("supported-color-schemes:"));
+        assert!(html.contains("color: light-dark(#141312, rgb(236 235 234))"));
+        assert!(html.contains("background-color: rgb(23 23 23)"));
+    }
+
+    #[test]
+    fn newsletter_heading_stays_readable_on_yellow() {
+        let (r, g, b) = dark_text((20, 19, 18)).unwrap();
+        let (x, y, z) = dark_background((250, 235, 80)).unwrap();
+        assert!((luminance(r, g, b) + 0.05) / (luminance(x, y, z) + 0.05) >= 4.5);
+    }
+
+    #[test]
     fn named_colors_count() {
         assert_eq!(filter_declarations("background:white"), "background: light-dark(white, rgb(23 23 23))");
         assert_eq!(filter_declarations("color:blue"), "color: light-dark(blue, rgb(143 143 255))");
