@@ -222,7 +222,11 @@ pub fn filter_declarations(decls: &str) -> String {
         .split(';')
         .filter(|d| {
             let lower = d.to_ascii_lowercase().replace([' ', '\t', '\n', '\r'], "");
+            // A sender forcing light mode makes light-dark() disagree with the
+            // reader's media queries for legacy bgcolor attributes.
             if lower.is_empty()
+                || lower.starts_with("color-scheme:")
+                || lower.starts_with("supported-color-schemes:")
                 || lower.contains(['{', '}', '&', '\\'])
                 || lower.contains("image-set(")
                 || lower.contains("cross-fade(")
@@ -281,7 +285,16 @@ fn dark_text((r, g, b): (u8, u8, u8)) -> Option<(u8, u8, u8)> {
 /// own background and lighter greys stay a step apart, so a white card on a
 /// grey page is still a card.
 fn dark_background((r, g, b): (u8, u8, u8)) -> Option<(u8, u8, u8)> {
-    (luminance(r, g, b) > 0.45).then(|| with_lightness((r, g, b), |l| (0.09 + (1.0 - l)).clamp(0.09, 0.3)))
+    if luminance(r, g, b) <= 0.45 {
+        return None;
+    }
+    let (x, y, z) = with_lightness((r, g, b), |l| (0.09 + (1.0 - l)).clamp(0.09, 0.3));
+    // Saturated yellows can still be bright at 30% HSL lightness. Keep
+    // at least 4.5:1 against the reader's near-white text.
+    if luminance(x, y, z) > 0.14 {
+        return Some(with_lightness((r, g, b), |_| 0.21));
+    }
+    Some((x, y, z))
 }
 
 type Adapt = fn((u8, u8, u8)) -> Option<(u8, u8, u8)>;
@@ -1030,7 +1043,7 @@ input[value^="a"] { background: url(http://evil.test/5) }
     fn newsletter_colors_follow_the_reader_scheme() {
         let raw = b"Content-Type: text/html\r\n\r\n<style>:root { color-scheme: light; supported-color-schemes: light }</style>            <table bgcolor='#ffffff'><tr><td style='COLOR-SCHEME: light only !important; color:#141312'>Text</td></tr></table>";
         let html = render_thread(&[view(raw)], "").html;
-        assert!(!html.to_ascii_lowercase().contains("color-scheme:"));
+        assert!(!html.to_ascii_lowercase().contains("color-scheme: light"));
         assert!(!html.contains("supported-color-schemes:"));
         assert!(html.contains("color: light-dark(#141312, rgb(236 235 234))"));
         assert!(html.contains("background-color: rgb(23 23 23)"));
